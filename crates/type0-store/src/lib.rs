@@ -101,6 +101,14 @@ pub trait Store: Send + Sync + 'static {
 
     /// Aggregate desk metrics; `since` (unix secs) bounds the windowed counts/averages.
     async fn metrics(&self, since: i64) -> Result<Metrics>;
+    /// Count open conversations breaching the first-response / resolution SLA targets (seconds),
+    /// returned as `(response_breached, resolution_breached)`.
+    async fn sla_breaches(
+        &self,
+        now: i64,
+        response_secs: i64,
+        resolution_secs: i64,
+    ) -> Result<(i64, i64)>;
 
     // ---- channels (runtime-managed widget taps) ----
     /// Insert a channel. Fails if the token already exists.
@@ -259,6 +267,11 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         3,
         "ALTER TABLE channels ADD COLUMN kind TEXT NOT NULL DEFAULT 'web';",
     ),
+    (
+        4,
+        "ALTER TABLE conversations ADD COLUMN first_response_at INTEGER;
+         ALTER TABLE conversations ADD COLUMN resolved_at INTEGER;",
+    ),
 ];
 
 /// Ordered Postgres migrations (see [`SQLITE_MIGRATIONS`]).
@@ -275,6 +288,11 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
     (
         3,
         "ALTER TABLE channels ADD COLUMN kind TEXT NOT NULL DEFAULT 'web';",
+    ),
+    (
+        4,
+        "ALTER TABLE conversations ADD COLUMN first_response_at BIGINT;
+         ALTER TABLE conversations ADD COLUMN resolved_at BIGINT;",
     ),
 ];
 
@@ -339,6 +357,10 @@ fn ts(secs: i64) -> Result<OffsetDateTime> {
 
 fn now() -> i64 {
     OffsetDateTime::now_utc().unix_timestamp()
+}
+
+fn ts_opt(secs: Option<i64>) -> Result<Option<OffsetDateTime>> {
+    secs.map(ts).transpose()
 }
 
 /// Conversation SELECT with the contact joined in (aliased so names don't clash). Shared verbatim by
@@ -423,6 +445,8 @@ fn conv_from_row(r: &sqlx::sqlite::SqliteRow) -> Result<Conversation> {
             name: r.get("contact_name"),
             email: r.get("contact_email"),
         }),
+        first_response_at: ts_opt(r.get("first_response_at"))?,
+        resolved_at: ts_opt(r.get("resolved_at"))?,
         created_at: ts(r.get("created_at"))?,
         last_activity_at: ts(r.get("last_activity_at"))?,
     })
@@ -634,15 +658,12 @@ impl Store for SqliteStore {
         let p = &self.pool;
         let msgs = sqlite_counts(p, "SELECT type, COUNT(*) FROM messages GROUP BY type").await?;
         let afr: Option<f64> = sqlx::query_scalar(
-            "SELECT AVG(fr) FROM (
-               SELECT (SELECT MIN(m.created_at) FROM messages m
-                       WHERE m.conversation_id = c.id AND m.type = 'outgoing') - c.created_at AS fr
-               FROM conversations c) t WHERE t.fr IS NOT NULL",
+            "SELECT AVG(first_response_at - created_at) FROM conversations WHERE first_response_at IS NOT NULL",
         )
         .fetch_one(p)
         .await?;
         let ares: Option<f64> = sqlx::query_scalar(
-            "SELECT AVG(last_activity_at - created_at) FROM conversations WHERE status = 'resolved'",
+            "SELECT AVG(resolved_at - created_at) FROM conversations WHERE resolved_at IS NOT NULL",
         )
         .fetch_one(p)
         .await?;
@@ -689,19 +710,51 @@ impl Store for SqliteStore {
             messages_incoming: msg_count(&msgs, "incoming"),
             messages_outgoing: msg_count(&msgs, "outgoing"),
             messages_activity: msg_count(&msgs, "activity"),
+            sla_response_breached: None,
+            sla_resolution_breached: None,
         })
+    }
+
+    async fn sla_breaches(
+        &self,
+        now: i64,
+        response_secs: i64,
+        resolution_secs: i64,
+    ) -> Result<(i64, i64)> {
+        let response: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM conversations
+             WHERE status != 'resolved' AND first_response_at IS NULL AND (? - created_at) > ?",
+        )
+        .bind(now)
+        .bind(response_secs)
+        .fetch_one(&self.pool)
+        .await?;
+        let resolution: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM conversations
+             WHERE status != 'resolved' AND (? - created_at) > ?",
+        )
+        .bind(now)
+        .bind(resolution_secs)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok((response, resolution))
     }
 
     async fn update_conversation(&self, id: i64, patch: ConversationPatch) -> Result<Conversation> {
         // Ensure it exists (clear 404).
         self.get_conversation(id).await?;
         if let Some(s) = patch.status {
-            sqlx::query("UPDATE conversations SET status = ?, last_activity_at = ? WHERE id = ?")
-                .bind(s.as_str())
-                .bind(now())
-                .bind(id)
-                .execute(&self.pool)
-                .await?;
+            // Stamp resolved_at on resolve; clear it on reopen.
+            let resolved_at: Option<i64> = (s == Status::Resolved).then(now);
+            sqlx::query(
+                "UPDATE conversations SET status = ?, last_activity_at = ?, resolved_at = ? WHERE id = ?",
+            )
+            .bind(s.as_str())
+            .bind(now())
+            .bind(resolved_at)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
         }
         if let Some(p) = patch.priority {
             sqlx::query("UPDATE conversations SET priority = ? WHERE id = ?")
@@ -756,6 +809,16 @@ impl Store for SqliteStore {
             .bind(conversation_id)
             .execute(&self.pool)
             .await?;
+        // First agent reply stamps the first-response time (for SLA / metrics).
+        if new.message_type == MessageType::Outgoing {
+            sqlx::query(
+                "UPDATE conversations SET first_response_at = ? WHERE id = ? AND first_response_at IS NULL",
+            )
+            .bind(n)
+            .bind(conversation_id)
+            .execute(&self.pool)
+            .await?;
+        }
         Ok(Message {
             id,
             conversation_id,
@@ -1316,6 +1379,8 @@ fn pg_conv_from_row(r: &PgRow) -> Result<Conversation> {
             name: r.get("contact_name"),
             email: r.get("contact_email"),
         }),
+        first_response_at: ts_opt(r.get("first_response_at"))?,
+        resolved_at: ts_opt(r.get("resolved_at"))?,
         created_at: ts(r.get("created_at"))?,
         last_activity_at: ts(r.get("last_activity_at"))?,
     })
@@ -1516,15 +1581,12 @@ impl Store for PgStore {
         let msgs = pg_counts(p, "SELECT type, COUNT(*) FROM messages GROUP BY type").await?;
         // AVG over bigint is `numeric` in Postgres — cast to double so sqlx can decode it as f64.
         let afr: Option<f64> = sqlx::query_scalar(
-            "SELECT CAST(AVG(t.fr) AS double precision) FROM (
-               SELECT (SELECT MIN(m.created_at) FROM messages m
-                       WHERE m.conversation_id = c.id AND m.type = 'outgoing') - c.created_at AS fr
-               FROM conversations c) t WHERE t.fr IS NOT NULL",
+            "SELECT CAST(AVG(first_response_at - created_at) AS double precision) FROM conversations WHERE first_response_at IS NOT NULL",
         )
         .fetch_one(p)
         .await?;
         let ares: Option<f64> = sqlx::query_scalar(
-            "SELECT CAST(AVG(last_activity_at - created_at) AS double precision) FROM conversations WHERE status = 'resolved'",
+            "SELECT CAST(AVG(resolved_at - created_at) AS double precision) FROM conversations WHERE resolved_at IS NOT NULL",
         )
         .fetch_one(p)
         .await?;
@@ -1571,17 +1633,46 @@ impl Store for PgStore {
             messages_incoming: msg_count(&msgs, "incoming"),
             messages_outgoing: msg_count(&msgs, "outgoing"),
             messages_activity: msg_count(&msgs, "activity"),
+            sla_response_breached: None,
+            sla_resolution_breached: None,
         })
+    }
+
+    async fn sla_breaches(
+        &self,
+        now: i64,
+        response_secs: i64,
+        resolution_secs: i64,
+    ) -> Result<(i64, i64)> {
+        let response: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM conversations
+             WHERE status != 'resolved' AND first_response_at IS NULL AND ($1 - created_at) > $2",
+        )
+        .bind(now)
+        .bind(response_secs)
+        .fetch_one(&self.pool)
+        .await?;
+        let resolution: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM conversations
+             WHERE status != 'resolved' AND ($1 - created_at) > $2",
+        )
+        .bind(now)
+        .bind(resolution_secs)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok((response, resolution))
     }
 
     async fn update_conversation(&self, id: i64, patch: ConversationPatch) -> Result<Conversation> {
         self.get_conversation(id).await?;
         if let Some(s) = patch.status {
+            let resolved_at: Option<i64> = (s == Status::Resolved).then(now);
             sqlx::query(
-                "UPDATE conversations SET status = $1, last_activity_at = $2 WHERE id = $3",
+                "UPDATE conversations SET status = $1, last_activity_at = $2, resolved_at = $3 WHERE id = $4",
             )
             .bind(s.as_str())
             .bind(now())
+            .bind(resolved_at)
             .bind(id)
             .execute(&self.pool)
             .await?;
@@ -1638,6 +1729,15 @@ impl Store for PgStore {
             .bind(conversation_id)
             .execute(&self.pool)
             .await?;
+        if new.message_type == MessageType::Outgoing {
+            sqlx::query(
+                "UPDATE conversations SET first_response_at = $1 WHERE id = $2 AND first_response_at IS NULL",
+            )
+            .bind(n)
+            .bind(conversation_id)
+            .execute(&self.pool)
+            .await?;
+        }
         Ok(Message {
             id,
             conversation_id,
@@ -2459,6 +2559,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn timestamps_and_sla() {
+        let s = SqliteStore::connect("sqlite::memory:").await.unwrap();
+        let c = s.create_contact(None, None, None).await.unwrap();
+        let conv = s
+            .create_conversation(NewConversation {
+                channel: "web".into(),
+                contact_id: c.id,
+                priority: None,
+            })
+            .await
+            .unwrap();
+        let got = s.get_conversation(conv.id).await.unwrap();
+        assert!(got.first_response_at.is_none());
+        assert!(got.resolved_at.is_none());
+
+        // An agent reply stamps first_response_at.
+        s.create_message(
+            conv.id,
+            NewMessage {
+                content: "hi".into(),
+                message_type: MessageType::Outgoing,
+                private: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(s
+            .get_conversation(conv.id)
+            .await
+            .unwrap()
+            .first_response_at
+            .is_some());
+
+        // Resolving stamps resolved_at; reopening clears it.
+        s.update_conversation(
+            conv.id,
+            ConversationPatch {
+                status: Some(Status::Resolved),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(s
+            .get_conversation(conv.id)
+            .await
+            .unwrap()
+            .resolved_at
+            .is_some());
+        s.update_conversation(
+            conv.id,
+            ConversationPatch {
+                status: Some(Status::Open),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(s
+            .get_conversation(conv.id)
+            .await
+            .unwrap()
+            .resolved_at
+            .is_none());
+
+        // A second conversation with no reply.
+        s.create_conversation(NewConversation {
+            channel: "web".into(),
+            contact_id: c.id,
+            priority: None,
+        })
+        .await
+        .unwrap();
+        // Far-future "now" ⇒ both open conversations are old; conv2 is unanswered.
+        let future = now() + 100_000;
+        let (resp, res) = s.sla_breaches(future, 60, 60).await.unwrap();
+        assert!(resp >= 1, "unanswered conversation breaches response SLA");
+        assert!(res >= 1, "old open conversation breaches resolution SLA");
+        // Huge targets ⇒ no breaches.
+        let (r0, _) = s.sla_breaches(future, 1_000_000, 1_000_000).await.unwrap();
+        assert_eq!(r0, 0);
+    }
+
+    #[tokio::test]
     async fn channel_crud() {
         let s = SqliteStore::connect("sqlite::memory:").await.unwrap();
         let c = s
@@ -2544,7 +2728,7 @@ mod tests {
                 .fetch_all(&s1.pool)
                 .await
                 .unwrap();
-        assert_eq!(versions, vec![1, 2, 3], "all migrations recorded");
+        assert_eq!(versions, vec![1, 2, 3, 4], "all migrations recorded");
 
         // Reconnecting re-runs the migrator: no error, no duplicate application.
         let s2 = SqliteStore::connect(&url).await.unwrap();
@@ -2552,7 +2736,7 @@ mod tests {
             .fetch_all(&s2.pool)
             .await
             .unwrap();
-        assert_eq!(again, vec![1, 2, 3], "migrations are idempotent");
+        assert_eq!(again, vec![1, 2, 3, 4], "migrations are idempotent");
         // Schema is actually usable after migration.
         s2.create_contact(None, None, None).await.unwrap();
 
@@ -2845,9 +3029,19 @@ mod tests {
             .unwrap()
             .is_none());
 
-        // ---- metrics (Postgres dialect: GROUP BY + AVG + subquery) ----
+        // ---- metrics + SLA (Postgres dialect) ----
         let m = s.metrics(0).await.unwrap();
         assert!(m.by_status.iter().map(|x| x.count).sum::<i64>() >= 1);
         assert!(m.resolved >= 1); // econv was resolved above
+                                  // econv was resolved ⇒ resolved_at stamped.
+        assert!(s
+            .get_conversation(econv.id)
+            .await
+            .unwrap()
+            .resolved_at
+            .is_some());
+        // SLA query runs in the Postgres dialect.
+        let (resp, res) = s.sla_breaches(now() + 100_000, 60, 60).await.unwrap();
+        assert!(resp >= 0 && res >= 0);
     }
 }

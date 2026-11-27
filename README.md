@@ -93,7 +93,9 @@ The dashboard shows a team chip per conversation, a team filter, and a per-conve
 
 **Reporting.** `GET /api/v1/metrics?days=30` returns a desk snapshot — open/created/resolved volumes,
 breakdowns by status / priority / product / team, open-per-agent workload, message counts, and
-approximate average first-response and resolution times. The dashboard's **Overview** tab renders it.
+exact average first-response and resolution times (from per-conversation `first_response_at` /
+`resolved_at` timestamps). Set `TYPE0_SLA={"response_mins":60,"resolution_mins":480}` to add SLA breach
+counts. The dashboard's **Overview** tab renders it all.
 
 **Email / async intake.** Tickets can arrive by more than the widget. type0 owns no SMTP — a host's
 email provider (SendGrid, Mailgun, Postmark, SES, …) is received by the host's glue, which POSTs a
@@ -123,6 +125,7 @@ Config (env): `TYPE0_CONFIG` (path to a TOML config file), `TYPE0_BIND_ADDR`, `T
 Application API; unset = open, dev only), `TYPE0_SEED_AGENT` (`"email:password:Name"`, first admin),
 `TYPE0_SESSION_TTL_SECS` (agent session lifetime, default 604800),
 `TYPE0_SMTP` (`{host, port, username?, password?, from, from_name?, tls}` — outbound email on email channels),
+`TYPE0_SLA` (`{response_mins, resolution_mins}` — SLA breach metrics),
 `TYPE0_CHANNELS` (`[{"token","hmac_secret","identity_required","label","product"}]`),
 `TYPE0_ROUTING` (`{auto_assign, default_team, rules:[{match,set}]}`),
 `TYPE0_WEBHOOKS` (`[{"url","secret","events":[...]}]`).
