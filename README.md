@@ -74,6 +74,7 @@ Rules match on product / channel / keywords and run as initial triage (only fill
 TYPE0_ROUTING='{
   "auto_assign": true,
   "default_team": "tier1",
+  "suggest_articles": true,
   "rules": [
     {"match": {"any_keyword": ["down","outage","urgent"]}, "set": {"priority":"urgent","team":"tier1"}},
     {"match": {"product":"care0","any_keyword":["billing","invoice","refund"]}, "set": {"team":"billing"}},
@@ -86,8 +87,9 @@ The dashboard shows a team chip per conversation, a team filter, and a per-conve
 
 **Help center (self-serve deflection).** Staff author **articles** (dashboard → *Help Center* tab, or
 `POST /api/v1/articles`); the embedded widget opens to a searchable help center and offers chat only as
-the fallback, so a published article can answer a question before it becomes a ticket. Public read API
-returns **published** articles only:
+the fallback, so a published article can answer a question before it becomes a ticket. With routing's
+`suggest_articles` on, the bot also **suggests matching articles mid-chat** on the first incoming
+message. Public read API returns **published** articles only:
 
 ```
 GET /api/public/v1/help/articles?q=password       # case-insensitive search, published only

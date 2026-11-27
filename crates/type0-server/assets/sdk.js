@@ -118,16 +118,32 @@
   // ----- chat -----
   function render(m) {
     if (S.seen[m.id]) return; S.seen[m.id] = 1;          // dedupe by id (SSE may replay)
+    if (m.type === "activity") return;                   // system notes aren't shown to end-users
     var mine = m.type === "incoming";
     var row = el("div", "max-width:80%;padding:8px 10px;border-radius:10px;" +
       (mine ? "align-self:flex-end;background:#1f6feb;color:#fff" : "align-self:flex-start;background:#f1f3f5;color:#111"), m.content);
     list.appendChild(row); list.scrollTop = list.scrollHeight;
+  }
+  // Bot-suggested help articles, shown as clickable chips inside the chat (deflection mid-chat).
+  function renderSuggestions(articles) {
+    if (!articles || !articles.length) return;
+    var wrap = el("div", "align-self:flex-start;max-width:85%;display:flex;flex-direction:column;gap:6px");
+    wrap.appendChild(el("div", "color:#656d76;font-size:12px", "Articles that might help:"));
+    articles.forEach(function (a) {
+      var chip = el("button", "text-align:left;border:1px solid #d0d7de;background:#f6f8fa;color:#111;border-radius:8px;padding:8px 10px;cursor:pointer;font:inherit", a.title);
+      chip.onclick = function () { openArticle(a.slug); };
+      wrap.appendChild(chip);
+    });
+    list.appendChild(wrap); list.scrollTop = list.scrollHeight;
   }
   function openStream() {
     var url = S.base + churl("/" + S.source + "/conversations/" + S.conv + "/stream?stream_token=" + encodeURIComponent(S.streamTok));
     S.es = new EventSource(url);                           // auto-reconnect + Last-Event-ID resume
     S.es.addEventListener("message.created", function (ev) {
       try { render(JSON.parse(ev.data)); } catch (e) {}
+    });
+    S.es.addEventListener("articles.suggested", function (ev) {
+      try { renderSuggestions(JSON.parse(ev.data).articles); } catch (e) {}
     });
   }
   // Establish a chat session on demand (anonymous when the host hasn't called setUser and the

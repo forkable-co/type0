@@ -9,7 +9,8 @@
 
 use crate::AppState;
 use serde::Deserialize;
-use type0_core::{ConversationPatch, Priority, Status};
+use std::collections::HashMap;
+use type0_core::{ArticleFilter, ConversationPatch, MessageType, NewMessage, Priority, Status};
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct RoutingConfig {
@@ -21,6 +22,13 @@ pub struct RoutingConfig {
     /// Auto-assign a routed conversation to the least-loaded active member of its team.
     #[serde(default)]
     pub auto_assign: bool,
+    /// Suggest matching published help articles on a new conversation's first incoming message
+    /// (self-serve deflection mid-chat).
+    #[serde(default)]
+    pub suggest_articles: bool,
+    /// Max articles to suggest (default 3).
+    #[serde(default)]
+    pub suggest_limit: Option<i64>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -177,4 +185,126 @@ pub async fn apply(st: &AppState, conversation_id: i64, text: Option<&str>) {
         ),
         Err(e) => tracing::error!("routing: could not update conversation {conversation_id}: {e}"),
     }
+}
+
+/// Common words that carry no search signal — dropped before matching articles.
+const STOPWORDS: &[&str] = &[
+    "the", "and", "for", "you", "your", "our", "how", "can", "cant", "does", "did", "with", "this",
+    "that", "what", "when", "where", "why", "are", "was", "were", "has", "have", "had", "not",
+    "but", "from", "get", "got", "out", "put", "please", "help", "need", "want", "will", "would",
+    "could", "should", "about", "they", "them", "his", "her", "its", "there", "here", "any", "all",
+    "some",
+];
+
+/// Extract up to 6 distinct significant keywords (≥3 chars, non-stopword) from message text.
+fn keywords(text: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for raw in text.split(|c: char| !c.is_alphanumeric()) {
+        let w = raw.to_lowercase();
+        if w.len() < 3 || STOPWORDS.contains(&w.as_str()) {
+            continue;
+        }
+        if seen.insert(w.clone()) {
+            out.push(w);
+            if out.len() >= 6 {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// On a new conversation's first incoming message, suggest matching published help articles: post a
+/// one-time activity note (history + agents) and emit an `articles.suggested` SSE event (structured,
+/// for the widget to render clickable). Safe to call on every incoming — it runs at most once per
+/// conversation (skips once anything non-incoming exists) and only while the bot still owns it.
+pub async fn maybe_suggest_articles(st: &AppState, conversation_id: i64, text: &str) {
+    if !st.routing.suggest_articles {
+        return;
+    }
+    let Ok(conv) = st.store.get_conversation(conversation_id).await else {
+        return;
+    };
+    // Only while unassigned and bot-owned, and before any reply/suggestion exists.
+    if conv.status != Status::Pending || conv.assignee_id.is_some() {
+        return;
+    }
+    let msgs = st
+        .store
+        .list_messages(conversation_id)
+        .await
+        .unwrap_or_default();
+    if msgs.iter().any(|m| m.message_type != MessageType::Incoming) {
+        return;
+    }
+
+    let terms = keywords(text);
+    if terms.is_empty() {
+        return;
+    }
+    let limit = st.routing.suggest_limit.unwrap_or(3).clamp(1, 10);
+
+    // Score published articles by how many distinct keywords match (title/body substring).
+    let mut scored: HashMap<i64, (i32, type0_core::Article)> = HashMap::new();
+    for term in &terms {
+        let hits = st
+            .store
+            .list_articles(ArticleFilter {
+                published_only: true,
+                q: Some(term.clone()),
+                limit: Some(20),
+                ..Default::default()
+            })
+            .await
+            .unwrap_or_default();
+        for a in hits {
+            scored.entry(a.id).or_insert((0, a)).0 += 1;
+        }
+    }
+    if scored.is_empty() {
+        return;
+    }
+    let mut ranked: Vec<(i32, type0_core::Article)> = scored.into_values().collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.updated_at.cmp(&a.1.updated_at)));
+    let top: Vec<type0_core::Article> = ranked
+        .into_iter()
+        .take(limit as usize)
+        .map(|(_, a)| a)
+        .collect();
+
+    // Persist a subtle activity note (so agents and reconnecting clients see what the bot offered).
+    let titles = top
+        .iter()
+        .map(|a| a.title.clone())
+        .collect::<Vec<_>>()
+        .join("; ");
+    if let Ok(msg) = st
+        .store
+        .create_message(
+            conversation_id,
+            NewMessage {
+                content: format!("Suggested help articles: {titles}"),
+                message_type: MessageType::Activity,
+                private: false,
+            },
+        )
+        .await
+    {
+        st.publish(
+            conversation_id,
+            "message.created",
+            Some(msg.id),
+            serde_json::to_value(&msg).unwrap_or_default(),
+        );
+    }
+
+    // Structured event for rich (clickable) widget rendering.
+    let data = serde_json::json!({
+        "conversation_id": conversation_id,
+        "articles": top.iter().map(|a| serde_json::json!({
+            "slug": a.slug, "title": a.title, "category": a.category,
+        })).collect::<Vec<_>>(),
+    });
+    st.publish(conversation_id, "articles.suggested", None, data);
 }

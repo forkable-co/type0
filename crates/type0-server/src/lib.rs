@@ -1367,4 +1367,102 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(json_body(res).await["title"], "Reset Your Password");
     }
+
+    #[tokio::test]
+    async fn triage_suggests_articles_once() {
+        let store = type0_store::SqliteStore::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        store
+            .create_article(
+                "reset-password",
+                "Reset your password",
+                "Use the forgot-password link on the login screen.",
+                Some("account"),
+                true,
+            )
+            .await
+            .unwrap();
+        let mut state = AppState::new(Arc::new(store));
+        state.channels = vec![Channel {
+            token: "ch".into(),
+            hmac_secret: String::new(),
+            identity_required: false,
+            label: None,
+            product: None,
+        }];
+        state.routing = routing::parse(r#"{"suggest_articles":true}"#);
+        let app = router(state);
+
+        let post = |uri: String, body: &str| {
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        let msgs = |cid: i64| {
+            app.clone().oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/conversations/{cid}/messages"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+
+        let res = app
+            .clone()
+            .oneshot(post("/api/public/v1/channels/ch/contacts".into(), "{}"))
+            .await
+            .unwrap();
+        let src = json_body(res).await["source_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let res = app
+            .clone()
+            .oneshot(post(
+                format!("/api/public/v1/channels/ch/contacts/{src}/conversations"),
+                "",
+            ))
+            .await
+            .unwrap();
+        let cid = json_body(res).await["id"].as_i64().unwrap();
+
+        // First incoming message that mentions a known topic → one activity suggestion.
+        app.clone()
+            .oneshot(post(
+                format!("/api/public/v1/channels/ch/contacts/{src}/conversations/{cid}/messages"),
+                r#"{"content":"I forgot my password and need to reset it"}"#,
+            ))
+            .await
+            .unwrap();
+        let after1 = json_body(msgs(cid).await.unwrap()).await;
+        let rows1 = after1.as_array().unwrap();
+        let activities1 = rows1.iter().filter(|m| m["type"] == "activity").count();
+        assert_eq!(activities1, 1, "exactly one suggestion activity");
+        assert!(rows1.iter().any(|m| m["type"] == "activity"
+            && m["content"]
+                .as_str()
+                .unwrap()
+                .contains("Reset your password")));
+
+        // A second incoming must NOT re-suggest (already answered).
+        app.clone()
+            .oneshot(post(
+                format!("/api/public/v1/channels/ch/contacts/{src}/conversations/{cid}/messages"),
+                r#"{"content":"still stuck on the password thing"}"#,
+            ))
+            .await
+            .unwrap();
+        let after2 = json_body(msgs(cid).await.unwrap()).await;
+        let activities2 = after2
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["type"] == "activity")
+            .count();
+        assert_eq!(activities2, 1, "no duplicate suggestion on later messages");
+    }
 }
