@@ -272,11 +272,12 @@ and re-running it is a no-op once triaged.
   `team_id`; set it by rule, or by hand with `PATCH /conversations/{id} { "team_id": <id|null> }`.
 - **`auto_assign`** picks the team member with the fewest non-resolved conversations (ties by id) and
   sets `status:"open"`. A team with no active members routes but stays unassigned.
-- **`suggest_articles`** — on a new conversation's first incoming message (while still bot-owned and
-  unanswered), type0 keyword-searches **published** help articles (§13), ranks by keyword hits, and —
-  at most once per conversation — posts an `activity` note (history + agents) *and* emits an SSE event
-  `articles.suggested` (`{ conversation_id, articles: [{slug,title,category}] }`) so the widget can
-  render clickable suggestions. Loop-safe: the note is `activity`, never `incoming`.
+- **`suggest_articles`** — on a conversation's first incoming message **before any reply exists** (no
+  `outgoing`/`activity` message yet, so it fires at most once — and independently of whether routing
+  auto-assigned a human; a `resolved` conversation is skipped), type0 keyword-searches **published**
+  help articles (§13), ranks by keyword hits, and posts an `activity` note (history + agents) *and*
+  emits an SSE event `articles.suggested` (`{ conversation_id, articles: [{slug,title,category}] }`)
+  so the widget can render clickable suggestions. Loop-safe: the note is `activity`, never `incoming`.
 
 **Team endpoints** (mutations require an admin agent or the service token):
 
