@@ -296,6 +296,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
          ALTER TABLE conversations ADD COLUMN csat_comment TEXT;
          ALTER TABLE conversations ADD COLUMN csat_at INTEGER;",
     ),
+    (
+        7,
+        "ALTER TABLE articles ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public';",
+    ),
 ];
 
 /// Ordered Postgres migrations (see [`SQLITE_MIGRATIONS`]).
@@ -328,6 +332,10 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
         "ALTER TABLE conversations ADD COLUMN csat_score BIGINT;
          ALTER TABLE conversations ADD COLUMN csat_comment TEXT;
          ALTER TABLE conversations ADD COLUMN csat_at BIGINT;",
+    ),
+    (
+        7,
+        "ALTER TABLE articles ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public';",
     ),
 ];
 
@@ -508,6 +516,7 @@ fn article_from_row(r: &sqlx::sqlite::SqliteRow) -> Result<Article> {
         body: r.get("body"),
         category: r.get("category"),
         published: r.get::<i64, _>("published") != 0,
+        visibility: r.get("visibility"),
         created_at: ts(r.get("created_at"))?,
         updated_at: ts(r.get("updated_at"))?,
     })
@@ -1232,6 +1241,9 @@ impl Store for SqliteStore {
         if filter.q.is_some() {
             sql.push_str(" AND (title LIKE ? OR body LIKE ?)");
         }
+        if filter.visibility.is_some() {
+            sql.push_str(" AND visibility = ?");
+        }
         sql.push_str(" ORDER BY updated_at DESC LIMIT ?");
 
         let mut q = sqlx::query(&sql);
@@ -1241,6 +1253,9 @@ impl Store for SqliteStore {
         if let Some(term) = &filter.q {
             let like = format!("%{term}%");
             q = q.bind(like.clone()).bind(like);
+        }
+        if let Some(v) = &filter.visibility {
+            q = q.bind(v.clone());
         }
         q = q.bind(filter.limit.unwrap_or(100).clamp(1, 500));
         let rows = q.fetch_all(&self.pool).await?;
@@ -1282,6 +1297,13 @@ impl Store for SqliteStore {
         if let Some(p) = patch.published {
             sqlx::query("UPDATE articles SET published = ? WHERE id = ?")
                 .bind(p as i64)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
+        if let Some(v) = patch.visibility {
+            sqlx::query("UPDATE articles SET visibility = ? WHERE id = ?")
+                .bind(v)
                 .bind(id)
                 .execute(&self.pool)
                 .await?;
@@ -1524,6 +1546,7 @@ fn pg_article_from_row(r: &PgRow) -> Result<Article> {
         body: r.get("body"),
         category: r.get("category"),
         published: r.get::<i64, _>("published") != 0,
+        visibility: r.get("visibility"),
         created_at: ts(r.get("created_at"))?,
         updated_at: ts(r.get("updated_at"))?,
     })
@@ -2229,6 +2252,7 @@ impl Store for PgStore {
              WHERE ($1 = 0 OR published = 1)
                AND ($2::text IS NULL OR category = $2)
                AND ($3::text IS NULL OR title ILIKE $3 OR body ILIKE $3)
+               AND ($5::text IS NULL OR visibility = $5)
              ORDER BY updated_at DESC
              LIMIT $4",
         )
@@ -2236,6 +2260,7 @@ impl Store for PgStore {
         .bind(filter.category)
         .bind(like)
         .bind(filter.limit.unwrap_or(100).clamp(1, 500))
+        .bind(filter.visibility)
         .fetch_all(&self.pool)
         .await?;
         rows.iter().map(pg_article_from_row).collect()
@@ -2275,6 +2300,13 @@ impl Store for PgStore {
         if let Some(p) = patch.published {
             sqlx::query("UPDATE articles SET published = $1 WHERE id = $2")
                 .bind(p as i64)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
+        if let Some(v) = patch.visibility {
+            sqlx::query("UPDATE articles SET visibility = $1 WHERE id = $2")
+                .bind(v)
                 .bind(id)
                 .execute(&self.pool)
                 .await?;
@@ -2940,7 +2972,11 @@ mod tests {
                 .fetch_all(&s1.pool)
                 .await
                 .unwrap();
-        assert_eq!(versions, vec![1, 2, 3, 4, 5, 6], "all migrations recorded");
+        assert_eq!(
+            versions,
+            vec![1, 2, 3, 4, 5, 6, 7],
+            "all migrations recorded"
+        );
 
         // Reconnecting re-runs the migrator: no error, no duplicate application.
         let s2 = SqliteStore::connect(&url).await.unwrap();
@@ -2948,7 +2984,11 @@ mod tests {
             .fetch_all(&s2.pool)
             .await
             .unwrap();
-        assert_eq!(again, vec![1, 2, 3, 4, 5, 6], "migrations are idempotent");
+        assert_eq!(
+            again,
+            vec![1, 2, 3, 4, 5, 6, 7],
+            "migrations are idempotent"
+        );
         // Schema is actually usable after migration.
         s2.create_contact(None, None, None).await.unwrap();
 

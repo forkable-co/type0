@@ -110,6 +110,10 @@ and triaged exactly like a widget chat. Create the channel with `kind: "email"`.
 out either via **native SMTP** (set `TYPE0_SMTP`, below — type0 sends the email itself) or, without
 SMTP, via a webhook (`include_outgoing: true`) the host turns into an email.
 
+Each article has a **visibility**: `public` (served to end-users in the widget) or `internal`
+(agent-only knowledge — searchable in the dashboard, never shown to end-users). Internal is intended
+for things like an auto-generated code/design wiki that helps agents but isn't customer-facing.
+
 **Help center (self-serve deflection).** Staff author **articles** (dashboard → *Help Center* tab, or
 `POST /api/v1/articles`); the embedded widget opens to a searchable help center and offers chat only as
 the fallback, so a published article can answer a question before it becomes a ticket. With routing's

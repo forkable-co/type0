@@ -225,10 +225,17 @@ pub struct Article {
     pub body: String,
     pub category: Option<String>,
     pub published: bool,
+    /// `"public"` (served to end-users in the widget) or `"internal"` (agent-only knowledge).
+    #[serde(default = "default_visibility")]
+    pub visibility: String,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
+}
+
+fn default_visibility() -> String {
+    "public".into()
 }
 
 /// Filters for listing articles (contract §13). `published_only` is forced on for the public API.
@@ -240,6 +247,8 @@ pub struct ArticleFilter {
     /// Case-insensitive substring over title + body.
     pub q: Option<String>,
     pub limit: Option<i64>,
+    /// Restrict to one visibility (`public`/`internal`); the public API forces `public`.
+    pub visibility: Option<String>,
 }
 
 /// Partial update to an article (set any subset). Empty `category` clears it.
@@ -251,6 +260,7 @@ pub struct ArticlePatch {
     pub body: Option<String>,
     pub category: Option<String>,
     pub published: Option<bool>,
+    pub visibility: Option<String>,
 }
 
 /// A team: a named group of agents a conversation can be routed to (e.g. "Billing", "Clinical").
