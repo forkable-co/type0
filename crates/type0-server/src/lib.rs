@@ -97,7 +97,12 @@ pub struct AppState {
     pub channels: Vec<Channel>,
     /// Rule-based routing & triage config (from `TYPE0_ROUTING`).
     pub routing: RoutingConfig,
+    /// Agent session lifetime in seconds (sliding — extended on each authenticated use).
+    pub session_ttl_secs: i64,
 }
+
+/// Default agent session lifetime: 7 days.
+pub const DEFAULT_SESSION_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 
 impl AppState {
     pub fn new(store: Arc<dyn Store>) -> Self {
@@ -108,6 +113,7 @@ impl AppState {
             api_token: None,
             channels: Vec::new(),
             routing: RoutingConfig::default(),
+            session_ttl_secs: DEFAULT_SESSION_TTL_SECS,
         }
     }
 
@@ -236,6 +242,7 @@ pub fn router(state: AppState) -> Router {
         // from its own header.
         .route("/auth/login", axum::routing::post(auth::login))
         .route("/auth/logout", axum::routing::post(auth::logout))
+        .route("/auth/refresh", axum::routing::post(auth::refresh))
         // Agent SSE stream is kept out of the auth group: EventSource can't set headers, so it
         // authenticates with `?token=` (or a Bearer header) checked in the handler.
         .route("/api/v1/conversations/{id}/stream", get(app_stream))
@@ -574,6 +581,8 @@ pub struct Config {
     pub channels: Vec<Channel>,
     /// Rule-based routing & triage. From `TYPE0_ROUTING` JSON.
     pub routing: RoutingConfig,
+    /// Agent session lifetime in seconds. From `TYPE0_SESSION_TTL_SECS` (default 7 days).
+    pub session_ttl_secs: i64,
     /// Optional first-admin bootstrap, `"email:password:Name"` (`TYPE0_SEED_AGENT`). Created as an
     /// `admin` on boot if that email has no agent yet; otherwise ignored.
     pub seed_agent: Option<(String, String, String)>,
@@ -618,6 +627,11 @@ impl Config {
             routing: std::env::var("TYPE0_ROUTING")
                 .map(|j| routing::parse(&j))
                 .unwrap_or_default(),
+            session_ttl_secs: std::env::var("TYPE0_SESSION_TTL_SECS")
+                .ok()
+                .and_then(|s| s.parse::<i64>().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(DEFAULT_SESSION_TTL_SECS),
             seed_agent: std::env::var("TYPE0_SEED_AGENT")
                 .ok()
                 .as_deref()
@@ -633,6 +647,7 @@ pub async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     state.api_token = cfg.api_token.clone();
     state.channels = cfg.channels.clone();
     state.routing = cfg.routing.clone();
+    state.session_ttl_secs = cfg.session_ttl_secs;
     if state.api_token.is_none() {
         tracing::warn!("TYPE0_API_TOKEN unset — Application API is unauthenticated (dev mode)");
     }
@@ -658,6 +673,9 @@ pub async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
 
     // Outbound webhook dispatcher consumes the same bus the SSE streams do.
     webhook::spawn_dispatcher(state.bus.subscribe(), cfg.webhooks.clone());
+
+    // Periodically purge expired sessions (hourly).
+    auth::spawn_session_cleanup(state.store.clone());
 
     let app = router(state).layer(tower_http::trace::TraceLayer::new_for_http());
     let listener = tokio::net::TcpListener::bind(&cfg.bind_addr).await?;
@@ -1037,5 +1055,91 @@ mod tests {
         assert_eq!(after["priority"], "urgent");
         assert_eq!(after["assignee_id"], ann.id);
         assert_eq!(after["status"], "open");
+    }
+
+    async fn login_token(app: &Router) -> String {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/auth/login")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"email":"ann@desk.test","password":"pw"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+        json_body(res).await["token"].as_str().unwrap().to_string()
+    }
+    async fn me_status(app: &Router, token: &str) -> StatusCode {
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/me")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+    }
+
+    #[tokio::test]
+    async fn session_refresh_rotates_the_token() {
+        let store = type0_store::SqliteStore::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let hash = type0_auth::hash_password("pw").unwrap();
+        store
+            .create_agent("ann@desk.test", "Ann", &hash, "agent")
+            .await
+            .unwrap();
+        let mut state = AppState::new(Arc::new(store));
+        state.api_token = Some("svc".into());
+        let app = router(state);
+
+        let t1 = login_token(&app).await;
+        assert_eq!(me_status(&app, &t1).await, StatusCode::OK);
+
+        // Rotate: new token works, old token is revoked.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/auth/refresh")
+                    .header("authorization", format!("Bearer {t1}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let t2 = json_body(res).await["token"].as_str().unwrap().to_string();
+        assert_ne!(t1, t2);
+        assert_eq!(me_status(&app, &t2).await, StatusCode::OK);
+        assert_eq!(me_status(&app, &t1).await, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn expired_session_is_rejected() {
+        let store = type0_store::SqliteStore::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let hash = type0_auth::hash_password("pw").unwrap();
+        store
+            .create_agent("ann@desk.test", "Ann", &hash, "agent")
+            .await
+            .unwrap();
+        let mut state = AppState::new(Arc::new(store));
+        state.api_token = Some("svc".into());
+        state.session_ttl_secs = -1; // sessions are born already expired
+        let app = router(state);
+
+        let token = login_token(&app).await;
+        assert_eq!(me_status(&app, &token).await, StatusCode::UNAUTHORIZED);
     }
 }

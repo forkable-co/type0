@@ -34,6 +34,7 @@ leaves the store). Login exchanges credentials for an opaque, revocable **sessio
 
 ```
 POST /auth/login     { "email": "...", "password": "..." }   → 201 { "token": "...", "agent": {…} }
+POST /auth/refresh   (Bearer <session_token>)                → 201 { "token": "...", "agent": {…} }  # rotate
 POST /auth/logout    (Bearer <session_token>)                → 204   # revokes the token
 GET  /api/v1/me      (Bearer <session_token>)                → 200 { agent }   # 403 for the service token
 ```
@@ -42,6 +43,12 @@ Unknown email and wrong password both return `401` (no account enumeration). Age
 by an **admin** agent or the service token (`POST /api/v1/agents`); the first admin is bootstrapped
 with `TYPE0_SEED_AGENT`. The agent SSE stream accepts a session token via `?token=` (EventSource
 can't set headers).
+
+**Session lifetime.** Sessions carry an expiry (`TYPE0_SESSION_TTL_SECS`, default 7 days) and are
+**sliding** — each authenticated request extends the window, so active agents stay signed in while
+idle sessions lapse. An expired or deactivated-agent session resolves as `401`. `POST /auth/refresh`
+rotates the token (new token + expiry, old one revoked) for clients that want to cap token lifetime;
+expired sessions are swept from the store hourly.
 
 ## 3. Identity validation (HMAC-vouch)
 
