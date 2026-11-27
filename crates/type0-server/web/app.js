@@ -202,11 +202,73 @@
   var kbCur = null; // id being edited, or null for a new article
 
   function showView(name) {
-    $("view-queue").hidden = name !== "queue";
-    $("view-kb").hidden = name !== "kb";
-    $("nav-queue").className = name === "queue" ? "active" : "";
-    $("nav-kb").className = name === "kb" ? "active" : "";
+    ["queue", "kb", "channels"].forEach(function (v) {
+      $("view-" + v).hidden = name !== v;
+      $("nav-" + v).className = name === v ? "active" : "";
+    });
     if (name === "kb") loadArticles();
+    if (name === "channels") loadChannelsAdmin();
+  }
+
+  // ---- channels admin (runtime-managed widget taps) ----
+  var chCur = null; // token being edited, or null for a new channel
+  function loadChannelsAdmin() {
+    api("GET", "/api/v1/channels").then(function (r) {
+      var ul = $("ch-items"); ul.innerHTML = "";
+      if (!r.ok) { ul.appendChild(Object.assign(document.createElement("li"), { textContent: r.status === 401 ? "sign in" : "error" })); return; }
+      (r.data || []).forEach(function (c) {
+        var li = document.createElement("li");
+        if (c.token === chCur) li.className = "sel";
+        li.innerHTML = '<div class="row-top"><span>' + esc(c.token) + '</span>' +
+          '<span class="chip product">' + esc(c.product) + "</span></div>" +
+          '<div class="row-sub">' + esc(c.label) + (c.identity_required ? ' · <span class="who">identity</span>' : "") + "</div>";
+        li.onclick = function () { openChannel(c); };
+        ul.appendChild(li);
+      });
+    });
+  }
+  function fillChannel(c) {
+    $("ch-empty").hidden = true; $("ch-form").hidden = false;
+    var editing = !!(c && c.token);
+    chCur = editing ? c.token : null;
+    $("ch-token").value = c.token || "";
+    $("ch-token").disabled = editing; // token is immutable
+    $("ch-product").value = c.product || "";
+    $("ch-label").value = c.label || "";
+    $("ch-identity").checked = !!c.identity_required;
+    $("ch-secret").value = "";
+    $("ch-secret").placeholder = editing ? "hmac_secret (leave blank to keep)" : "hmac_secret (required if identity)";
+    $("ch-delete").hidden = !editing;
+    $("ch-status").textContent = "";
+  }
+  function openChannel(c) { fillChannel(c); loadChannelsAdmin(); }
+  function newChannel() { fillChannel({}); loadChannelsAdmin(); $("ch-token").focus(); }
+  function saveChannel() {
+    var secret = $("ch-secret").value;
+    var common = { product: $("ch-product").value.trim(), label: $("ch-label").value.trim(), identity_required: $("ch-identity").checked };
+    $("ch-status").textContent = "saving…";
+    if (chCur) {
+      var patch = Object.assign({}, common);
+      if (secret) patch.hmac_secret = secret; // only change the secret when provided
+      api("PATCH", "/api/v1/channels/" + encodeURIComponent(chCur), patch).then(function (r) {
+        $("ch-status").textContent = r.ok ? "saved" : (r.data && r.data.error && r.data.error.message) || "error";
+        if (r.ok) { fillChannel(r.data); loadChannelsAdmin(); }
+      });
+    } else {
+      var token = $("ch-token").value.trim();
+      if (!token) { $("ch-status").textContent = "token required"; return; }
+      api("POST", "/api/v1/channels", Object.assign({ token: token, hmac_secret: secret }, common)).then(function (r) {
+        if (r.ok) { fillChannel(r.data); loadChannelsAdmin(); $("ch-status").textContent = "created"; }
+        else { $("ch-status").textContent = (r.data && r.data.error && r.data.error.message) || "error"; }
+      });
+    }
+  }
+  function deleteChannel() {
+    if (!chCur) return;
+    api("DELETE", "/api/v1/channels/" + encodeURIComponent(chCur)).then(function (r) {
+      if (r.ok) { chCur = null; $("ch-form").hidden = true; $("ch-empty").hidden = false; loadChannelsAdmin(); }
+      else { $("ch-status").textContent = r.status === 403 ? "admin only" : "error"; }
+    });
   }
   function loadArticles() {
     var q = ($("kb-search").value || "").trim();
@@ -277,6 +339,10 @@
   // ---- wiring ----
   $("nav-queue").onclick = function () { showView("queue"); };
   $("nav-kb").onclick = function () { showView("kb"); };
+  $("nav-channels").onclick = function () { showView("channels"); };
+  $("ch-new").onclick = newChannel;
+  $("ch-save").onclick = saveChannel;
+  $("ch-delete").onclick = deleteChannel;
   $("kb-new").onclick = newArticle;
   $("kb-save").onclick = saveArticle;
   $("kb-delete").onclick = deleteArticle;

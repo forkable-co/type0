@@ -45,7 +45,10 @@ Postgres instead of SQLite: `TYPE0_DATABASE_URL=postgres://user:pass@host/db`.
 **One desk, many products.** A single type0 instance serves several products at once (care0, kotahi,
 …) — each embeds the widget with its own channel token, every conversation is stamped with the channel
 it arrived on, and the dashboard shows **one unified queue with a product tag per conversation** plus a
-product filter. Give each channel a `label` and `product`:
+product filter. Channels are **managed at runtime** (dashboard → *Channels* tab, or `POST/PATCH/DELETE
+/api/v1/channels`) — add or edit a product's tap with no restart. Config/env channels are a seed
+(inserted on boot only if absent; the store is the source of truth thereafter). Give each channel a
+`label` and `product`:
 
 ```jsonc
 TYPE0_CHANNELS='[

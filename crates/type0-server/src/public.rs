@@ -108,8 +108,7 @@ async fn create_contact(
 ) -> ApiResult<impl IntoResponse> {
     let ch = st
         .channel_by_token(&token)
-        .ok_or_else(|| ApiError::not_found("channel"))?
-        .clone();
+        .ok_or_else(|| ApiError::not_found("channel"))?;
 
     if ch.identity_required {
         let ok = match (&b.identifier, &b.identifier_hash) {

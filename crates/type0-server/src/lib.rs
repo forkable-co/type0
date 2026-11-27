@@ -46,37 +46,7 @@ pub struct StreamEvent {
 
 /// A widget channel (contract §2–§3). `token` is public (ships in the page); `hmac_secret` validates
 /// host-vouched identities. Config-driven for now (`TYPE0_CHANNELS`); a CRUD surface lands later.
-#[derive(Clone, Debug, serde::Deserialize)]
-pub struct Channel {
-    pub token: String,
-    #[serde(default)]
-    pub hmac_secret: String,
-    /// When true, `POST /contacts` must carry a valid `identifier` + `identifier_hash`.
-    #[serde(default)]
-    pub identity_required: bool,
-    /// Human name for this tap (shown in the agent UI). Defaults to the token.
-    #[serde(default)]
-    pub label: Option<String>,
-    /// Product this channel belongs to (e.g. "care0", "kotahi") — the tag the unified cross-product
-    /// queue groups and filters by. Defaults to `label`, else the token. One product may own several
-    /// channels (web, mobile, email); conversations are stamped with the channel token they arrived on.
-    #[serde(default)]
-    pub product: Option<String>,
-}
-
-impl Channel {
-    /// Display name for this channel (label, else token).
-    pub fn display_label(&self) -> &str {
-        self.label.as_deref().unwrap_or(&self.token)
-    }
-    /// Product grouping key (product, else label, else token).
-    pub fn product_key(&self) -> &str {
-        self.product
-            .as_deref()
-            .or(self.label.as_deref())
-            .unwrap_or(&self.token)
-    }
-}
+pub use type0_core::Channel;
 
 /// Public, secret-free view of a channel for the agent UI directory (`GET /api/v1/channels`).
 #[derive(Debug, Clone, serde::Serialize)]
@@ -93,8 +63,9 @@ pub struct AppState {
     pub bus: broadcast::Sender<StreamEvent>,
     /// Bearer token required on the Application API; `None` disables auth (local dev).
     pub api_token: Option<String>,
-    /// Widget channels, keyed by public token.
-    pub channels: Vec<Channel>,
+    /// Widget channels — an in-memory cache of the store's channels, shared across clones and
+    /// refreshed on every runtime CRUD so lookups stay a synchronous read.
+    pub channels: Arc<std::sync::RwLock<Vec<Channel>>>,
     /// Rule-based routing & triage config (from `TYPE0_ROUTING`).
     pub routing: RoutingConfig,
     /// Agent session lifetime in seconds (sliding — extended on each authenticated use).
@@ -111,19 +82,32 @@ impl AppState {
             store,
             bus,
             api_token: None,
-            channels: Vec::new(),
+            channels: Arc::new(std::sync::RwLock::new(Vec::new())),
             routing: RoutingConfig::default(),
             session_ttl_secs: DEFAULT_SESSION_TTL_SECS,
         }
     }
 
-    pub(crate) fn channel_by_token(&self, token: &str) -> Option<&Channel> {
-        self.channels.iter().find(|c| c.token == token)
+    /// Replace the channel cache (after a (re)load from the store).
+    pub(crate) fn set_channels(&self, channels: Vec<Channel>) {
+        *self.channels.write().unwrap() = channels;
+    }
+
+    /// Find a channel by its public token (returns a clone — the lock is never held across `.await`).
+    pub(crate) fn channel_by_token(&self, token: &str) -> Option<Channel> {
+        self.channels
+            .read()
+            .unwrap()
+            .iter()
+            .find(|c| c.token == token)
+            .cloned()
     }
 
     /// Secret-free channel directory for the agent UI (powers product tags + the source filter).
     pub(crate) fn channel_directory(&self) -> Vec<ChannelMeta> {
         self.channels
+            .read()
+            .unwrap()
             .iter()
             .map(|c| ChannelMeta {
                 token: c.token.clone(),
@@ -220,7 +204,11 @@ pub fn router(state: AppState) -> Router {
             "/teams/{id}/members/{agent_id}",
             axum::routing::delete(remove_team_member),
         )
-        .route("/channels", get(list_channels))
+        .route("/channels", get(list_channels).post(create_channel))
+        .route(
+            "/channels/{token}",
+            axum::routing::patch(patch_channel).delete(delete_channel),
+        )
         .route("/contacts", axum::routing::post(create_contact))
         .route("/contacts/{id}", get(get_contact))
         .route(
@@ -320,6 +308,95 @@ struct NewContactBody {
 /// conversation with its product and offer a per-source filter. Secret-free.
 async fn list_channels(State(st): State<AppState>) -> impl IntoResponse {
     Json(st.channel_directory())
+}
+
+/// Re-read channels from the store into the in-memory cache (after a CRUD change).
+async fn reload_channels(st: &AppState) {
+    match st.store.list_channels().await {
+        Ok(channels) => st.set_channels(channels),
+        Err(e) => tracing::error!("could not reload channels: {e}"),
+    }
+}
+
+fn channel_meta(c: &Channel) -> ChannelMeta {
+    ChannelMeta {
+        token: c.token.clone(),
+        label: c.display_label().to_string(),
+        product: c.product_key().to_string(),
+        identity_required: c.identity_required,
+    }
+}
+
+#[derive(Deserialize)]
+struct NewChannelBody {
+    token: String,
+    #[serde(default)]
+    hmac_secret: String,
+    #[serde(default)]
+    identity_required: bool,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    product: Option<String>,
+}
+
+/// Create a widget channel at runtime (admin/service). Takes effect immediately — no restart.
+async fn create_channel(
+    State(st): State<AppState>,
+    axum::Extension(caller): axum::Extension<Caller>,
+    Json(b): Json<NewChannelBody>,
+) -> ApiResult<impl IntoResponse> {
+    require_admin(&caller)?;
+    let token = b.token.trim().to_string();
+    if token.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unprocessable",
+            "token is required",
+        ));
+    }
+    if st.store.get_channel(&token).await.is_ok() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            "a channel with that token already exists",
+        ));
+    }
+    let channel = Channel {
+        token,
+        hmac_secret: b.hmac_secret,
+        identity_required: b.identity_required,
+        label: b.label.filter(|s| !s.is_empty()),
+        product: b.product.filter(|s| !s.is_empty()),
+    };
+    let created = st.store.create_channel(&channel).await?;
+    reload_channels(&st).await;
+    Ok((StatusCode::CREATED, Json(channel_meta(&created))))
+}
+
+/// Edit a channel's secret / identity requirement / label / product (admin/service).
+async fn patch_channel(
+    State(st): State<AppState>,
+    axum::Extension(caller): axum::Extension<Caller>,
+    Path(token): Path<String>,
+    Json(patch): Json<type0_core::ChannelPatch>,
+) -> ApiResult<impl IntoResponse> {
+    require_admin(&caller)?;
+    let updated = st.store.update_channel(&token, patch).await?;
+    reload_channels(&st).await;
+    Ok(Json(channel_meta(&updated)))
+}
+
+/// Remove a channel (admin/service). Its token stops resolving immediately.
+async fn delete_channel(
+    State(st): State<AppState>,
+    axum::Extension(caller): axum::Extension<Caller>,
+    Path(token): Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    require_admin(&caller)?;
+    st.store.delete_channel(&token).await?;
+    reload_channels(&st).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Turn a title into a URL-safe slug: lowercase, alphanumerics kept, runs of anything else → `-`.
@@ -875,9 +952,25 @@ pub async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     let store = type0_store::connect(&cfg.database_url).await?;
     let mut state = AppState::new(store);
     state.api_token = cfg.api_token.clone();
-    state.channels = cfg.channels.clone();
     state.routing = cfg.routing.clone();
     state.session_ttl_secs = cfg.session_ttl_secs;
+
+    // Channels: config-defined ones seed the store (only if that token is absent), then the store is
+    // the source of truth. Runtime CRUD edits the store + the in-memory cache.
+    for ch in &cfg.channels {
+        if state.store.get_channel(&ch.token).await.is_err() {
+            if let Err(e) = state.store.create_channel(ch).await {
+                tracing::error!("could not seed channel {}: {e}", ch.token);
+            }
+        }
+    }
+    match state.store.list_channels().await {
+        Ok(channels) => {
+            tracing::info!("{} channel(s) active", channels.len());
+            state.set_channels(channels);
+        }
+        Err(e) => tracing::error!("could not load channels: {e}"),
+    }
     if state.api_token.is_none() {
         tracing::warn!("TYPE0_API_TOKEN unset — Application API is unauthenticated (dev mode)");
     }
@@ -1195,13 +1288,13 @@ mod tests {
         store.add_team_member(billing.id, ann.id).await.unwrap();
 
         let mut state = AppState::new(Arc::new(store));
-        state.channels = vec![Channel {
+        state.set_channels(vec![Channel {
             token: "ch_care0".into(),
             hmac_secret: String::new(),
             identity_required: false,
             label: None,
             product: Some("care0".into()),
-        }];
+        }]);
         // A keyword rule: "refund" ⇒ billing team + urgent (P1), with auto-assign on.
         state.routing = routing::parse(
             r#"{"auto_assign":true,"rules":[
@@ -1483,13 +1576,13 @@ mod tests {
         store.add_team_member(team.id, agent.id).await.unwrap();
 
         let mut state = AppState::new(Arc::new(store));
-        state.channels = vec![Channel {
+        state.set_channels(vec![Channel {
             token: "ch".into(),
             hmac_secret: String::new(),
             identity_required: false,
             label: None,
             product: None,
-        }];
+        }]);
         state.routing =
             routing::parse(r#"{"suggest_articles":true,"auto_assign":true,"default_team":"t1"}"#);
         let app = router(state);
@@ -1582,6 +1675,96 @@ mod tests {
             .filter(|m| m["type"] == "activity")
             .count();
         assert_eq!(activities2, 1, "no duplicate suggestion on later messages");
+    }
+
+    #[tokio::test]
+    async fn channel_crud_takes_effect_at_runtime() {
+        let store = type0_store::SqliteStore::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let mut state = AppState::new(Arc::new(store));
+        state.api_token = Some("svc".into());
+        let app = router(state);
+
+        let svc = |method: &str, uri: &str, body: &str| {
+            let mut b = Request::builder()
+                .method(method)
+                .uri(uri.to_string())
+                .header("authorization", "Bearer svc");
+            if !body.is_empty() {
+                b = b.header("content-type", "application/json");
+            }
+            b.body(Body::from(body.to_string())).unwrap()
+        };
+        let public_contact = |token: &str| {
+            app.clone().oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/public/v1/channels/{token}/contacts"))
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+        };
+
+        // Unknown channel ⇒ public API 404.
+        assert_eq!(
+            public_contact("ch_new").await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+
+        // Create it at runtime (no restart).
+        let res = app
+            .clone()
+            .oneshot(svc(
+                "POST",
+                "/api/v1/channels",
+                r#"{"token":"ch_new","product":"myapp","label":"Web"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+        // Duplicate ⇒ 409.
+        assert_eq!(
+            app.clone()
+                .oneshot(svc("POST", "/api/v1/channels", r#"{"token":"ch_new"}"#))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::CONFLICT
+        );
+
+        // Directory shows it, and the public API now resolves it immediately.
+        let dir = json_body(
+            app.clone()
+                .oneshot(svc("GET", "/api/v1/channels", ""))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert!(dir
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["token"] == "ch_new"));
+        assert_eq!(
+            public_contact("ch_new").await.unwrap().status(),
+            StatusCode::CREATED
+        );
+
+        // Delete it ⇒ the token stops resolving.
+        assert_eq!(
+            app.clone()
+                .oneshot(svc("DELETE", "/api/v1/channels/ch_new", ""))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            public_contact("ch_new").await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
     }
 
     #[test]

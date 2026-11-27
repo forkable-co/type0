@@ -12,6 +12,7 @@
   <nav class="viewnav">
     <button id="nav-queue" class="active">Queue</button>
     <button id="nav-kb">Help Center</button>
+    <button id="nav-channels">Channels</button>
   </nav>
   <div class="tokenbar">
     <span id="login">
@@ -103,6 +104,34 @@
         <button id="kb-delete" class="danger" hidden>Delete</button>
         <span id="kb-status" class="muted"></span>
       </div>
+    </div>
+  </section>
+</main>
+<main id="view-channels" hidden>
+  <section id="ch-list">
+    <div class="filters">
+      <span class="muted" style="flex:1;padding:6px">Widget channels (products)</span>
+      <button id="ch-new" title="New channel">+ New</button>
+    </div>
+    <ul id="ch-items"></ul>
+  </section>
+  <section id="ch-editor">
+    <div id="ch-empty" class="muted" style="padding:16px">Select a channel, or create a new one.</div>
+    <div id="ch-form" hidden>
+      <div class="kb-row"><input id="ch-token" placeholder="token (immutable; e.g. ch_web)" /></div>
+      <div class="kb-row">
+        <input id="ch-product" placeholder="product (e.g. care0)" />
+        <input id="ch-label" placeholder="label (e.g. Web)" />
+        <label class="kb-pub"><input id="ch-identity" type="checkbox" /> identity required</label>
+      </div>
+      <div class="kb-row"><input id="ch-secret" placeholder="hmac_secret (required if identity; write-only)" /></div>
+      <div class="kb-actions">
+        <button id="ch-save">Save</button>
+        <button id="ch-delete" class="danger" hidden>Delete</button>
+        <span id="ch-status" class="muted"></span>
+      </div>
+      <p class="muted" style="font-size:12px">Embed: <code>&lt;script src="/widget/v1/sdk.js"&gt;&lt;/script&gt;</code> then
+        <code>window.type0.run({ channelToken: "&lt;token&gt;", baseUrl: location.origin })</code></p>
     </div>
   </section>
 </main>

@@ -153,6 +153,9 @@ Base: `/api/v1`. `Authorization: Bearer <api_token>`. Multi-tenant deployments s
 | `GET` | `/agents` | agent directory — `[{id,email,name,role,active,created_at}]`, no hashes |
 | `POST` | `/agents` | provision an agent (admin or service token); `409` on duplicate email |
 | `GET` | `/channels` | **channel directory** — `[{token,label,product,identity_required}]`, secret-free; powers product tags + the source filter in a unified agent UI |
+| `POST` | `/channels` | create a channel (`{token, hmac_secret?, identity_required?, label?, product?}`); admin/service; `409` on duplicate token |
+| `PATCH` | `/channels/{token}` | edit `hmac_secret` / `identity_required` / `label` / `product` (admin/service; token is immutable) |
+| `DELETE` | `/channels/{token}` | remove a channel (admin/service) |
 | `POST` | `/contacts` | create/upsert a contact |
 | `GET` | `/contacts/{id}` | fetch |
 | `POST` | `/conversations` | open a conversation (`contact_id` or `source_id`, `channel`) |
@@ -170,6 +173,11 @@ on** (`conversation.channel`), so the queue is one list across all products with
 product tag. Agents filter by one tap server-side (`?channel=`); grouping several taps under one
 product (e.g. care0 web + care0 mobile) is resolved from `/channels` on the client. A channel never
 exposes its `hmac_secret` through `/channels`.
+
+Channels are **persisted in the store and managed at runtime** via the CRUD endpoints above — create,
+edit, or remove a product's tap with no restart. Config/env channels (`TYPE0_CHANNELS`, or the config
+file) are a **seed**: on boot a configured token is inserted only if absent, after which the store is
+the source of truth (so runtime edits aren't clobbered on restart).
 
 **Reply + handoff (what a triage bot does)**
 ```
