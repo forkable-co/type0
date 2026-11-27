@@ -1,0 +1,181 @@
+//! type0 domain model — pure, I/O-free. Mirrors the wire vocabulary in `docs/contract.md`.
+
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+
+/// Conversation lifecycle. A conversation *is* the ticket (contract §12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    /// Bot / triage owns it (the default when a triage hook is configured).
+    Pending,
+    /// Needs a human.
+    Open,
+    Snoozed,
+    Resolved,
+}
+
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Pending => "pending",
+            Status::Open => "open",
+            Status::Snoozed => "snoozed",
+            Status::Resolved => "resolved",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "pending" => Status::Pending,
+            "open" => Status::Open,
+            "snoozed" => Status::Snoozed,
+            "resolved" => Status::Resolved,
+            _ => return None,
+        })
+    }
+}
+
+/// Priority; `Urgent` is P1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Priority {
+    None,
+    Low,
+    Medium,
+    High,
+    Urgent,
+}
+
+impl Priority {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Priority::None => "none",
+            Priority::Low => "low",
+            Priority::Medium => "medium",
+            Priority::High => "high",
+            Priority::Urgent => "urgent",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "none" => Priority::None,
+            "low" => Priority::Low,
+            "medium" => Priority::Medium,
+            "high" => Priority::High,
+            "urgent" => Priority::Urgent,
+            _ => return None,
+        })
+    }
+}
+
+/// Who/what a message is from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageType {
+    /// From the contact (end user).
+    Incoming,
+    /// From an agent or bot.
+    Outgoing,
+    /// System-generated activity line.
+    Activity,
+}
+
+impl MessageType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MessageType::Incoming => "incoming",
+            MessageType::Outgoing => "outgoing",
+            MessageType::Activity => "activity",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "incoming" => MessageType::Incoming,
+            "outgoing" => MessageType::Outgoing,
+            "activity" => MessageType::Activity,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Contact {
+    pub id: i64,
+    /// Stable host-provided identifier (contract §3).
+    pub identifier: Option<String>,
+    pub name: Option<String>,
+    pub email: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Conversation {
+    pub id: i64,
+    pub channel: String,
+    pub status: Status,
+    pub priority: Priority,
+    pub contact_id: i64,
+    pub assignee_id: Option<i64>,
+    pub team_id: Option<i64>,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub last_activity_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Message {
+    pub id: i64,
+    pub conversation_id: i64,
+    #[serde(rename = "type")]
+    pub message_type: MessageType,
+    pub content: String,
+    #[serde(default)]
+    pub private: bool,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+// ---- inputs ----
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct NewConversation {
+    pub channel: String,
+    pub contact_id: i64,
+    #[serde(default)]
+    pub priority: Option<Priority>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct NewMessage {
+    pub content: String,
+    #[serde(rename = "type", default = "default_outgoing")]
+    pub message_type: MessageType,
+    #[serde(default)]
+    pub private: bool,
+}
+
+fn default_outgoing() -> MessageType {
+    MessageType::Outgoing
+}
+
+/// Partial update to a conversation (set any subset).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ConversationPatch {
+    pub status: Option<Status>,
+    pub priority: Option<Priority>,
+    pub assignee_id: Option<i64>,
+    pub labels: Option<Vec<String>>,
+}
+
+/// Filters for the queue listing (contract §6).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ConversationFilter {
+    pub status: Option<Status>,
+    pub priority: Option<Priority>,
+    pub assignee_id: Option<i64>,
+    pub label: Option<String>,
+}
