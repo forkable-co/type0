@@ -1,0 +1,50 @@
+# type0 deploy.
+#   Single box (SQLite):   docker compose up -d --build
+#   With Postgres:         docker compose --profile postgres up -d --build   (set TYPE0_DATABASE_URL, see below)
+#
+# Config is env-driven; copy deploy.env.example to .env and edit. Secrets (TYPE0_API_TOKEN,
+# channel hmac_secrets, webhook secrets) must be set for any real deployment.
+
+services:
+  type0:
+    build: .
+    image: type0:latest
+    restart: unless-stopped
+    ports:
+      - "${TYPE0_PORT:-4000}:4000"
+    environment:
+      # Default is SQLite on the mounted volume. For Postgres, set this to the postgres URL below,
+      # e.g. TYPE0_DATABASE_URL=postgres://type0:type0@postgres/type0
+      TYPE0_DATABASE_URL: ${TYPE0_DATABASE_URL:-sqlite:///data/type0.db}
+      TYPE0_API_TOKEN: ${TYPE0_API_TOKEN:-}
+      TYPE0_SEED_AGENT: ${TYPE0_SEED_AGENT:-}
+      TYPE0_CHANNELS: ${TYPE0_CHANNELS:-}
+      TYPE0_ROUTING: ${TYPE0_ROUTING:-}
+      TYPE0_WEBHOOKS: ${TYPE0_WEBHOOKS:-}
+      TYPE0_SESSION_TTL_SECS: ${TYPE0_SESSION_TTL_SECS:-}
+    volumes:
+      - type0-data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-type0}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-type0}
+      POSTGRES_DB: ${POSTGRES_DB:-type0}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-type0} -d ${POSTGRES_DB:-type0}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  type0-data:
+  pg-data:

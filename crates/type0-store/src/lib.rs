@@ -216,9 +216,67 @@ impl SqliteStore {
             .max_connections(5)
             .connect_with(opts)
             .await?;
-        sqlx::raw_sql(SCHEMA).execute(&pool).await?;
+        migrate_sqlite(&pool).await?;
         Ok(Self { pool })
     }
+}
+
+/// Ordered SQLite migrations. **Append only; never edit an applied one.** Migration 1 is the full
+/// baseline (idempotent `IF NOT EXISTS`), so existing databases adopt it cleanly; later schema
+/// changes land as new numbered entries (e.g. `(2, "ALTER TABLE …")`).
+const SQLITE_MIGRATIONS: &[(i64, &str)] = &[(1, SCHEMA)];
+
+/// Ordered Postgres migrations (see [`SQLITE_MIGRATIONS`]).
+const PG_MIGRATIONS: &[(i64, &str)] = &[(1, SCHEMA_PG)];
+
+async fn migrate_sqlite(pool: &SqlitePool) -> Result<()> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS _type0_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)",
+    )
+    .execute(pool)
+    .await?;
+    let applied: Vec<i64> = sqlx::query_scalar("SELECT version FROM _type0_migrations")
+        .fetch_all(pool)
+        .await?;
+    for (version, sql) in SQLITE_MIGRATIONS {
+        if applied.contains(version) {
+            continue;
+        }
+        let mut tx = pool.begin().await?;
+        sqlx::raw_sql(sql).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO _type0_migrations (version, applied_at) VALUES (?,?)")
+            .bind(version)
+            .bind(now())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
+async fn migrate_pg(pool: &PgPool) -> Result<()> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS _type0_migrations (version BIGINT PRIMARY KEY, applied_at BIGINT NOT NULL)",
+    )
+    .execute(pool)
+    .await?;
+    let applied: Vec<i64> = sqlx::query_scalar("SELECT version FROM _type0_migrations")
+        .fetch_all(pool)
+        .await?;
+    for (version, sql) in PG_MIGRATIONS {
+        if applied.contains(version) {
+            continue;
+        }
+        let mut tx = pool.begin().await?;
+        sqlx::raw_sql(sql).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO _type0_migrations (version, applied_at) VALUES ($1,$2)")
+            .bind(version)
+            .bind(now())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+    }
+    Ok(())
 }
 
 fn ts(secs: i64) -> Result<OffsetDateTime> {
@@ -991,7 +1049,7 @@ pub struct PgStore {
 impl PgStore {
     pub async fn connect(url: &str) -> Result<Self> {
         let pool = PgPoolOptions::new().max_connections(5).connect(url).await?;
-        sqlx::raw_sql(SCHEMA_PG).execute(&pool).await?;
+        migrate_pg(&pool).await?;
         Ok(Self { pool })
     }
 }
@@ -1773,6 +1831,39 @@ mod tests {
             s.delete_article(9999).await,
             Err(StoreError::NotFound)
         ));
+    }
+
+    #[tokio::test]
+    async fn migrations_apply_once_and_are_idempotent() {
+        // A file-backed DB so a reconnect sees prior migration state.
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("type0-mig-{}-{uniq}.db", std::process::id()));
+        let url = format!("sqlite://{}", path.display());
+
+        let s1 = SqliteStore::connect(&url).await.unwrap();
+        let versions: Vec<i64> =
+            sqlx::query_scalar("SELECT version FROM _type0_migrations ORDER BY version")
+                .fetch_all(&s1.pool)
+                .await
+                .unwrap();
+        assert_eq!(versions, vec![1], "baseline migration recorded");
+
+        // Reconnecting re-runs the migrator: no error, no duplicate application.
+        let s2 = SqliteStore::connect(&url).await.unwrap();
+        let again: Vec<i64> = sqlx::query_scalar("SELECT version FROM _type0_migrations")
+            .fetch_all(&s2.pool)
+            .await
+            .unwrap();
+        assert_eq!(again, vec![1], "migrations are idempotent");
+        // Schema is actually usable after migration.
+        s2.create_contact(None, None, None).await.unwrap();
+
+        drop(s1);
+        drop(s2);
+        let _ = std::fs::remove_file(&path);
     }
 
     // Runs only when TYPE0_TEST_PG points at a throwaway Postgres; otherwise skipped.
