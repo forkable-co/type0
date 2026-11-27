@@ -112,6 +112,15 @@ pub struct Agent {
     pub created_at: OffsetDateTime,
 }
 
+/// A team: a named group of agents a conversation can be routed to (e.g. "Billing", "Clinical").
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Team {
+    pub id: i64,
+    pub name: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Contact {
     pub id: i64,
@@ -194,6 +203,9 @@ pub struct ConversationPatch {
     pub priority: Option<Priority>,
     #[serde(default, deserialize_with = "double_option")]
     pub assignee_id: Option<Option<i64>>,
+    /// Tri-state like `assignee_id`: absent = leave; `null` = clear team; a number = route to that team.
+    #[serde(default, deserialize_with = "double_option")]
+    pub team_id: Option<Option<i64>>,
     pub labels: Option<Vec<String>>,
 }
 
@@ -217,4 +229,5 @@ pub struct ConversationFilter {
     pub assignee_id: Option<i64>,
     pub label: Option<String>,
     pub channel: Option<String>,
+    pub team_id: Option<i64>,
 }

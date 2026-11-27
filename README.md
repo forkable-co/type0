@@ -63,9 +63,29 @@ The `/api/v1` surface accepts either the service `TYPE0_API_TOKEN` (host backend
 agent session token. Conversations are assigned via `PATCH /conversations/{id}` with `assignee_id`
 (a number to assign, `null` to unassign); the dashboard has **Assign to me** and a **Mine** filter.
 
+**Teams + routing.** Group agents into **teams** (`/api/v1/teams`) and let type0 triage automatically:
+`TYPE0_ROUTING` is an ordered ruleset that routes a conversation to a team, raises its priority (P1
+keyword detection), and — with `auto_assign` — hands it to the **least-loaded** member of that team.
+Rules match on product / channel / keywords and run as initial triage (only fill unset fields):
+
+```jsonc
+TYPE0_ROUTING='{
+  "auto_assign": true,
+  "default_team": "tier1",
+  "rules": [
+    {"match": {"any_keyword": ["down","outage","urgent"]}, "set": {"priority":"urgent","team":"tier1"}},
+    {"match": {"product":"care0","any_keyword":["billing","invoice","refund"]}, "set": {"team":"billing"}},
+    {"match": {"channel":"ch_kotahi"}, "set": {"team":"editorial"}}
+  ]
+}'
+```
+
+The dashboard shows a team chip per conversation, a team filter, and a per-conversation team selector.
+
 Config (env): `TYPE0_BIND_ADDR`, `TYPE0_DATABASE_URL`, `TYPE0_API_TOKEN` (service Bearer for the
 Application API; unset = open, dev only), `TYPE0_SEED_AGENT` (`"email:password:Name"`, first admin),
 `TYPE0_CHANNELS` (`[{"token","hmac_secret","identity_required","label","product"}]`),
+`TYPE0_ROUTING` (`{auto_assign, default_team, rules:[{match,set}]}`),
 `TYPE0_WEBHOOKS` (`[{"url","secret","events":[...]}]`).
 
 Embed the widget in a host page:

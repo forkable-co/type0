@@ -119,6 +119,8 @@ async fn create_conversation(
         None,
         serde_json::to_value(&conv).unwrap_or_default(),
     );
+    // Route by channel/product (no message text yet).
+    crate::routing::apply(&st, conv.id, None).await;
     Ok((StatusCode::CREATED, Json(json!({ "id": conv.id }))))
 }
 
@@ -137,6 +139,7 @@ async fn create_message(
     if conv.contact_id != cc.contact_id {
         return Err(ApiError::not_found("conversation"));
     }
+    let text = b.content.clone();
     let msg = st
         .store
         .create_message(
@@ -154,6 +157,8 @@ async fn create_message(
         Some(msg.id),
         serde_json::to_value(&msg).unwrap_or_default(),
     );
+    // Triage on the incoming text (P1 keywords, team routing, auto-assign). No-op once triaged.
+    crate::routing::apply(&st, cid, Some(&text)).await;
     Ok((StatusCode::CREATED, Json(msg)))
 }
 
