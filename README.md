@@ -84,6 +84,16 @@ TYPE0_ROUTING='{
 
 The dashboard shows a team chip per conversation, a team filter, and a per-conversation team selector.
 
+**Help center (self-serve deflection).** Staff author **articles** (dashboard → *Help Center* tab, or
+`POST /api/v1/articles`); the embedded widget opens to a searchable help center and offers chat only as
+the fallback, so a published article can answer a question before it becomes a ticket. Public read API
+returns **published** articles only:
+
+```
+GET /api/public/v1/help/articles?q=password       # case-insensitive search, published only
+GET /api/public/v1/help/articles/<slug>           # 404 for drafts
+```
+
 Config (env): `TYPE0_BIND_ADDR`, `TYPE0_DATABASE_URL`, `TYPE0_API_TOKEN` (service Bearer for the
 Application API; unset = open, dev only), `TYPE0_SEED_AGENT` (`"email:password:Name"`, first admin),
 `TYPE0_SESSION_TTL_SECS` (agent session lifetime, default 604800),

@@ -311,3 +311,29 @@ Deliberately different:
 **care0 adapter deltas** (from the current Chatwoot-targeted code): rename the three verified headers,
 switch the outbound token header to `Bearer`, and point `*_BASE_URL` at type0. The widget loader,
 `/support/identity` HMAC, and `/support/webhook` verify/triage logic are otherwise unchanged.
+
+## 13. Help center (self-serve deflection)
+
+A knowledge base of **articles** staff author and end-users search before opening a conversation —
+the cheapest ticket is the one a published article answers. An article is
+`{ id, slug, title, body, category?, published, created_at, updated_at }`; `body` is Markdown/plain.
+
+**Admin API** (`/api/v1`, authenticated; `delete` requires an admin):
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/articles?q=&category=&include_drafts=` | list/search (drafts only with `include_drafts=true`) |
+| `POST` | `/articles` | create (`{title, body?, slug?, category?, published?}`); slug auto-derived from title, `409` on duplicate |
+| `GET`/`PATCH` | `/articles/{id}` | fetch / edit (any subset; empty `category` clears) |
+| `DELETE` | `/articles/{id}` | delete (admin only) |
+
+**Public API** (no auth — only **published** articles are ever returned; a draft is `404`):
+
+```
+GET /api/public/v1/help/articles?q=<text>&category=<c>&limit=<n>   → [ article … ]   # published only
+GET /api/public/v1/help/articles/{slug}                           → article          # 404 if draft
+```
+
+Search is a case-insensitive substring over title + body (SQLite `LIKE` / Postgres `ILIKE`). The
+embedded widget opens to this help center and offers chat as the fallback (`run({ help: false })`
+opens straight to chat). Full-text ranking and per-product/locale scoping are future work.

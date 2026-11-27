@@ -22,6 +22,12 @@ use type0_core::{ContactChannel, MessageType, NewConversation, NewMessage};
 pub(crate) fn router() -> Router<AppState> {
     let base = "/api/public/v1/channels/{token}/contacts";
     Router::new()
+        // Help center — published articles only, no auth (self-serve deflection).
+        .route("/api/public/v1/help/articles", get(public_list_articles))
+        .route(
+            "/api/public/v1/help/articles/{slug}",
+            get(public_get_article),
+        )
         .route(base, post(create_contact))
         .route(
             &format!("{base}/{{source_id}}/conversations"),
@@ -35,6 +41,44 @@ pub(crate) fn router() -> Router<AppState> {
             &format!("{base}/{{source_id}}/conversations/{{cid}}/stream"),
             get(stream),
         )
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct HelpQuery {
+    q: Option<String>,
+    category: Option<String>,
+    limit: Option<i64>,
+}
+
+/// Public help-center search/list — only published articles are ever returned.
+async fn public_list_articles(
+    State(st): State<AppState>,
+    Query(h): Query<HelpQuery>,
+) -> ApiResult<impl IntoResponse> {
+    let filter = type0_core::ArticleFilter {
+        published_only: true,
+        category: h.category,
+        q: h.q,
+        limit: h.limit,
+    };
+    Ok(Json(st.store.list_articles(filter).await?))
+}
+
+/// Public fetch of one article by slug — a draft (unpublished) is treated as not found.
+async fn public_get_article(
+    State(st): State<AppState>,
+    Path(slug): Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    let a = st
+        .store
+        .get_article_by_slug(&slug)
+        .await
+        .map_err(|_| ApiError::not_found("article"))?;
+    if !a.published {
+        return Err(ApiError::not_found("article"));
+    }
+    Ok(Json(a))
 }
 
 /// Resolve `source_id` to its session and confirm it belongs to this channel.
