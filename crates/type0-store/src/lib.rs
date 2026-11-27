@@ -40,6 +40,15 @@ pub trait Store: Send + Sync + 'static {
 
     async fn create_message(&self, conversation_id: i64, new: NewMessage) -> Result<Message>;
     async fn list_messages(&self, conversation_id: i64) -> Result<Vec<Message>>;
+    /// Messages in a conversation with id strictly greater than `after_id`, ascending, capped at
+    /// `limit`. The monotonic message id is the resume cursor (SSE `Last-Event-ID` / `?since=`), so
+    /// clients reconcile missed events over HTTP after a reconnect rather than trusting the transport.
+    async fn messages_since(
+        &self,
+        conversation_id: i64,
+        after_id: i64,
+        limit: i64,
+    ) -> Result<Vec<Message>>;
 }
 
 const SCHEMA: &str = r#"
@@ -307,6 +316,23 @@ impl Store for SqliteStore {
             .await?;
         rows.iter().map(msg_from_row).collect()
     }
+
+    async fn messages_since(
+        &self,
+        conversation_id: i64,
+        after_id: i64,
+        limit: i64,
+    ) -> Result<Vec<Message>> {
+        let rows = sqlx::query(
+            "SELECT * FROM messages WHERE conversation_id = ? AND id > ? ORDER BY id ASC LIMIT ?",
+        )
+        .bind(conversation_id)
+        .bind(after_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(msg_from_row).collect()
+    }
 }
 
 #[cfg(test)]
@@ -369,5 +395,41 @@ mod tests {
             s.get_conversation(9999).await,
             Err(StoreError::NotFound)
         ));
+    }
+
+    #[tokio::test]
+    async fn messages_since_is_a_cursor() {
+        let s = SqliteStore::connect("sqlite::memory:").await.unwrap();
+        let c = s.create_contact(None, None, None).await.unwrap();
+        let conv = s
+            .create_conversation(NewConversation {
+                channel: "web".into(),
+                contact_id: c.id,
+                priority: None,
+            })
+            .await
+            .unwrap();
+        for i in 0..5 {
+            s.create_message(
+                conv.id,
+                NewMessage {
+                    content: format!("m{i}"),
+                    message_type: MessageType::Incoming,
+                    private: false,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        // Everything strictly after id 2, ascending.
+        let since = s.messages_since(conv.id, 2, 100).await.unwrap();
+        assert_eq!(
+            since.iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![3, 4, 5]
+        );
+        // Caught up ⇒ nothing.
+        assert!(s.messages_since(conv.id, 5, 100).await.unwrap().is_empty());
+        // Limit is honoured.
+        assert_eq!(s.messages_since(conv.id, 0, 2).await.unwrap().len(), 2);
     }
 }

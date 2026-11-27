@@ -88,18 +88,34 @@ POST /contacts/{source_id}/conversations/{id}/messages
 → 200 { "id": 10, "type": "incoming", "created_at": "…" }
 ```
 
-### 5.1 Live updates — SSE
+### 5.1 Live updates — SSE (a notifier over a persisted store)
+
+**The transport is never the source of truth — the database is.** Messages are persisted before they
+are pushed, each carries a **monotonic, time-sortable id**, and that id is the cursor for both history
+and resume. SSE only *notifies*; clients reconcile over HTTP.
+
 ```
 GET /contacts/{source_id}/conversations/{id}/stream?stream_token=st_…
 Accept: text/event-stream
+Last-Event-ID: 11            # sent automatically by EventSource on reconnect
 ```
-Server pushes agent replies and status changes. Standard `EventSource`; auto-reconnect + resume via
-`Last-Event-ID`.
 ```
 event: message.created
-id: 018f…-7
-data: {"id":11,"type":"outgoing","content":"Here's how…","created_at":"…"}
+id: 12
+data: {"id":12,"type":"outgoing","content":"Here's how…","created_at":"…"}
 ```
+
+**Reconnect / gap handling (required of both server and client):**
+1. On (re)connect the server reads `Last-Event-ID` and **replays persisted messages with `id` greater
+   than it, from the DB, before going live** — so nothing is lost in the disconnect gap.
+2. A fresh client (no `Last-Event-ID`) first loads history via `GET …/messages` (§6), then opens the
+   stream.
+3. The stream is subscribed *before* the backfill query runs, so an event can appear in both; **clients
+   MUST dedupe by `id`.** Delivery is therefore at-least-once with id-based idempotency.
+
+**Ordering** is by the monotonic `id` within a conversation. **Presence/typing** are a *separate*
+concern (a client→server side-channel), out of scope for this transport and deferred — do not infer
+them from stream liveness.
 
 ## 6. Application API (host backend + agents ↔ type0)
 
@@ -115,7 +131,7 @@ Base: `/api/v1`. `Authorization: Bearer <api_token>`. Multi-tenant deployments s
 | `GET` | `/conversations?status=&priority=&assignee_id=&label=&page=` | **the queue** — filter/list |
 | `PATCH` | `/conversations/{id}` | set `status` / `priority` / `assignee_id` / `labels` |
 | `POST` | `/conversations/{id}/messages` | post `outgoing` (agent/bot) or `private` note |
-| `GET` | `/conversations/{id}/messages` | list |
+| `GET` | `/conversations/{id}/messages?since=<id>&limit=<n>` | history / reconnect backfill (cursor by message id) |
 | `GET` | `/agents` · `/teams` · `/labels` | directory |
 
 **Reply + handoff (what a triage bot does)**

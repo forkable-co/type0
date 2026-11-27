@@ -6,7 +6,7 @@
 
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
@@ -28,6 +28,8 @@ use type0_store::{Store, StoreError};
 pub struct StreamEvent {
     pub conversation_id: i64,
     pub event: &'static str,
+    /// The resume cursor for this event (the message id), emitted as the SSE `id:` field.
+    pub id: Option<i64>,
     pub data: serde_json::Value,
 }
 
@@ -43,11 +45,18 @@ impl AppState {
         Self { store, bus }
     }
 
-    fn publish(&self, conversation_id: i64, event: &'static str, data: serde_json::Value) {
+    fn publish(
+        &self,
+        conversation_id: i64,
+        event: &'static str,
+        id: Option<i64>,
+        data: serde_json::Value,
+    ) {
         // Err only means no subscribers; that's fine.
         let _ = self.bus.send(StreamEvent {
             conversation_id,
             event,
+            id,
             data,
         });
     }
@@ -136,6 +145,7 @@ async fn create_conversation(
     st.publish(
         conv.id,
         "conversation.created",
+        None,
         serde_json::to_value(&conv).unwrap(),
     );
     Ok((StatusCode::CREATED, Json(conv)))
@@ -164,16 +174,34 @@ async fn patch_conversation(
     st.publish(
         conv.id,
         "conversation.updated",
+        None,
         serde_json::to_value(&conv).unwrap(),
     );
     Ok(Json(conv))
 }
 
+/// History query: `?since=<message_id>&limit=<n>` for cursor pagination / reconnect backfill.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct HistoryQuery {
+    since: Option<i64>,
+    limit: Option<i64>,
+}
+
 async fn list_messages(
     State(st): State<AppState>,
     Path(id): Path<i64>,
+    Query(q): Query<HistoryQuery>,
 ) -> ApiResult<impl IntoResponse> {
-    Ok(Json(st.store.list_messages(id).await?))
+    let msgs = match q.since {
+        Some(after) => {
+            st.store
+                .messages_since(id, after, q.limit.unwrap_or(500))
+                .await?
+        }
+        None => st.store.list_messages(id).await?,
+    };
+    Ok(Json(msgs))
 }
 
 async fn create_message(
@@ -182,26 +210,64 @@ async fn create_message(
     Json(new): Json<NewMessage>,
 ) -> ApiResult<impl IntoResponse> {
     let msg = st.store.create_message(id, new).await?;
-    st.publish(id, "message.created", serde_json::to_value(&msg).unwrap());
+    st.publish(
+        id,
+        "message.created",
+        Some(msg.id),
+        serde_json::to_value(&msg).unwrap(),
+    );
     Ok((StatusCode::CREATED, Json(msg)))
 }
 
-/// SSE: push this conversation's events to the client (contract §5.1 shape).
+fn sse_event(name: &str, id: Option<i64>, data: &serde_json::Value) -> Event {
+    let mut e = Event::default().event(name);
+    if let Some(i) = id {
+        e = e.id(i.to_string());
+    }
+    e.json_data(data)
+        .unwrap_or_else(|_| Event::default().comment("encode error"))
+}
+
+/// SSE: live events for a conversation (contract §5.1). The transport is a notifier, not the source
+/// of truth — the store is. On reconnect the browser resends `Last-Event-ID`; we **replay missed
+/// persisted messages from the DB** before going live, so no event is lost in the gap. (Clients also
+/// dedupe by `id`, since a message can appear in both the backfill and the live buffer.) A fresh
+/// connection with no `Last-Event-ID` is expected to have loaded history via `GET …/messages` first.
 async fn stream(
     State(st): State<AppState>,
     Path(id): Path<i64>,
+    headers: HeaderMap,
 ) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
+    // Subscribe FIRST so nothing published after this instant is lost; the backfill query then
+    // covers everything up to now (any overlap is deduped client-side by id).
     let rx = st.bus.subscribe();
-    let s = BroadcastStream::new(rx).filter_map(move |ev| async move {
+
+    let last_event_id = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<i64>().ok());
+
+    let backfill: Vec<Message> = match last_event_id {
+        Some(leid) => st
+            .store
+            .messages_since(id, leid, 1000)
+            .await
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let backfill_stream = futures::stream::iter(backfill.into_iter().map(|m| {
+        let data = serde_json::to_value(&m).unwrap_or_default();
+        Ok(sse_event("message.created", Some(m.id), &data))
+    }));
+
+    let live = BroadcastStream::new(rx).filter_map(move |ev| async move {
         match ev {
-            Ok(ev) if ev.conversation_id == id => Some(Ok(Event::default()
-                .event(ev.event)
-                .json_data(&ev.data)
-                .unwrap_or_else(|_| Event::default().comment("encode error")))),
+            Ok(ev) if ev.conversation_id == id => Some(Ok(sse_event(ev.event, ev.id, &ev.data))),
             _ => None,
         }
     });
-    Sse::new(s).keep_alive(KeepAlive::default())
+
+    Sse::new(backfill_stream.chain(live)).keep_alive(KeepAlive::default())
 }
 
 #[derive(Debug, Clone)]
