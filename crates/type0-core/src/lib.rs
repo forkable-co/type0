@@ -154,6 +154,11 @@ pub struct Metrics {
     /// Open conversations past the resolution SLA (`None` if no SLA configured).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sla_resolution_breached: Option<i64>,
+    /// Conversations with a CSAT rating, the mean score (1–5), and how many were satisfied (≥4).
+    pub csat_count: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub csat_avg: Option<f64>,
+    pub csat_satisfied: i64,
 }
 
 /// A widget channel (a product's embed tap). `token` is public (ships in the page); `hmac_secret`
@@ -305,6 +310,11 @@ pub struct Conversation {
         skip_serializing_if = "Option::is_none"
     )]
     pub resolved_at: Option<OffsetDateTime>,
+    /// Customer satisfaction rating (1–5) the contact gave, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub csat_score: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub csat_comment: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]

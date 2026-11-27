@@ -98,6 +98,10 @@ exact average first-response and resolution times (from per-conversation `first_
 a background monitor that fires an **`sla.breached`** webhook/SSE event (once per conversation per kind)
 the moment a conversation crosses its target. The dashboard's **Overview** tab renders the counts.
 
+**CSAT.** After a conversation is resolved, the widget asks the contact for a 1–5 star rating
+(`POST …/conversations/{id}/csat`). It lands on the conversation and rolls up in the metrics
+(`csat_count`, `csat_avg`, `csat_satisfied`) and the Overview tab.
+
 **Email / async intake.** Tickets can arrive by more than the widget. type0 owns no SMTP — a host's
 email provider (SendGrid, Mailgun, Postmark, SES, …) is received by the host's glue, which POSTs a
 normalized message to `POST /api/v1/intake/email` (`{channel, from, subject?, text}`). It becomes an

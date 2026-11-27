@@ -167,10 +167,11 @@
   function setHead(c) {
     var who = c.assignee_id != null ? '<span class="who">@' + esc(nameOf(c.assignee_id)) + "</span>" : '<span class="muted">unassigned</span>';
     var team = c.team_id != null ? ' <span class="chip team">' + esc(teamName(c.team_id)) + "</span>" : "";
+    var csat = c.csat_score != null ? ' <span class="chip csat">★ ' + c.csat_score + "/5</span>" : "";
     $("thread-head").innerHTML =
       "<strong>#" + c.id + "</strong> " + esc((c.contact && (c.contact.name || c.contact.identifier)) || "") +
       ' <span class="chip product">' + esc(productOf(c.channel)) + '</span>' + team +
-      ' <span class="chip ' + c.status + '">' + c.status + '</span> <span class="chip ' + c.priority + '">' + c.priority + "</span> " + who;
+      ' <span class="chip ' + c.status + '">' + c.status + '</span> <span class="chip ' + c.priority + '">' + c.priority + "</span> " + who + csat;
     $("team-select").value = c.team_id != null ? String(c.team_id) : "";
   }
   function openConversation(id) {
@@ -243,6 +244,11 @@
       if (m.sla_response_breached != null) {
         tiles += tile("SLA response breached", m.sla_response_breached) +
           tile("SLA resolution breached", m.sla_resolution_breached);
+      }
+      if (m.csat_count) {
+        var pct = Math.round((m.csat_satisfied / m.csat_count) * 100);
+        tiles += tile("CSAT avg", (m.csat_avg != null ? m.csat_avg.toFixed(1) : "—") + " /5") +
+          tile("CSAT satisfied", pct + "% (" + m.csat_count + ")");
       }
       $("ov-tiles").innerHTML = tiles;
       var byProduct = {};

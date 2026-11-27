@@ -1986,6 +1986,105 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn csat_submit_and_metrics() {
+        let store = type0_store::SqliteStore::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let mut state = AppState::new(Arc::new(store));
+        state.api_token = Some("svc".into());
+        state.set_channels(vec![Channel {
+            token: "ch".into(),
+            hmac_secret: String::new(),
+            kind: "web".into(),
+            identity_required: false,
+            label: None,
+            product: None,
+        }]);
+        let app = router(state);
+
+        let ppost = |uri: String, body: &str| {
+            app.clone().oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+        };
+        let src = json_body(
+            ppost("/api/public/v1/channels/ch/contacts".into(), "{}")
+                .await
+                .unwrap(),
+        )
+        .await["source_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let cid = json_body(
+            ppost(
+                format!("/api/public/v1/channels/ch/contacts/{src}/conversations"),
+                "",
+            )
+            .await
+            .unwrap(),
+        )
+        .await["id"]
+            .as_i64()
+            .unwrap();
+        let csat_uri =
+            format!("/api/public/v1/channels/ch/contacts/{src}/conversations/{cid}/csat");
+
+        // Out-of-range score rejected.
+        assert_eq!(
+            ppost(csat_uri.clone(), r#"{"score":6}"#)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        // Valid rating accepted.
+        assert_eq!(
+            ppost(csat_uri, r#"{"score":5,"comment":"great"}"#)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+
+        // Reflected on the conversation and in metrics.
+        let conv = json_body(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/v1/conversations/{cid}"))
+                        .header("authorization", "Bearer svc")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(conv["csat_score"], 5);
+        let m = json_body(
+            app.oneshot(
+                Request::builder()
+                    .uri("/api/v1/metrics")
+                    .header("authorization", "Bearer svc")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(m["csat_count"], 1);
+        assert_eq!(m["csat_satisfied"], 1);
+        assert_eq!(m["csat_avg"], 5.0);
+    }
+
+    #[tokio::test]
     async fn email_intake_creates_and_threads() {
         let store = type0_store::SqliteStore::connect("sqlite::memory:")
             .await
