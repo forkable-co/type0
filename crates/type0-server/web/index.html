@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>type0 — agent</title>
+<link rel="stylesheet" href="/app/styles.css" />
+</head>
+<body>
+<header>
+  <div class="brand">type0 <span class="muted">agent</span></div>
+  <div class="tokenbar">
+    <input id="token" type="password" placeholder="API token (if required)" autocomplete="off" />
+    <button id="savetok">Save</button>
+    <span id="conn" class="muted"></span>
+  </div>
+</header>
+<main>
+  <section id="queue">
+    <div class="filters">
+      <select id="f-status">
+        <option value="">any status</option>
+        <option value="pending">pending</option>
+        <option value="open">open</option>
+        <option value="snoozed">snoozed</option>
+        <option value="resolved">resolved</option>
+      </select>
+      <select id="f-priority">
+        <option value="">any priority</option>
+        <option value="urgent">urgent</option>
+        <option value="high">high</option>
+        <option value="medium">medium</option>
+        <option value="low">low</option>
+        <option value="none">none</option>
+      </select>
+      <button id="refresh" title="Refresh">↻</button>
+    </div>
+    <ul id="list"></ul>
+  </section>
+  <section id="thread">
+    <div id="thread-head" class="muted">Select a conversation</div>
+    <div id="messages"></div>
+    <div id="composer" hidden>
+      <div class="statusbtns">
+        <button data-status="open">Open</button>
+        <button data-status="snoozed">Snooze</button>
+        <button data-status="resolved">Resolve</button>
+        <button data-priority="urgent" class="urgent">P1</button>
+      </div>
+      <div class="replybar">
+        <input id="reply" placeholder="Reply to the contact…" autocomplete="off" />
+        <button id="send">Send</button>
+      </div>
+    </div>
+  </section>
+</main>
+<script src="/app/app.js"></script>
+</body>
+</html>

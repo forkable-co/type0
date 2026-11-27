@@ -36,6 +36,9 @@ one database** — Raspberry-Pi-deployable, offline-first, no lock-in.
 cargo run -p type0-server      # serves on :4000, SQLite file type0.db
 ```
 
+Agent dashboard: open `http://localhost:4000/app` (queue → conversation → reply, live over SSE).
+Postgres instead of SQLite: `TYPE0_DATABASE_URL=postgres://user:pass@host/db`.
+
 Config (env): `TYPE0_BIND_ADDR`, `TYPE0_DATABASE_URL`, `TYPE0_API_TOKEN` (Bearer for the Application
 API; unset = open, dev only), `TYPE0_CHANNELS` (`[{"token","hmac_secret","identity_required"}]`),
 `TYPE0_WEBHOOKS` (`[{"url","secret","events":[...]}]`).

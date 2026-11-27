@@ -161,12 +161,17 @@ pub fn router(state: AppState) -> Router {
             "/conversations/{id}/messages",
             get(list_messages).post(create_message),
         )
-        .route("/conversations/{id}/stream", get(stream))
         .route_layer(middleware::from_fn_with_state(state.clone(), bearer_auth));
 
     Router::new()
         .route("/health", get(health))
         .route("/widget/v1/sdk.js", get(serve_sdk))
+        // Agent SSE stream is kept out of the Bearer group: EventSource can't set headers, so it
+        // authenticates with `?token=` (or a Bearer header) checked in the handler.
+        .route("/api/v1/conversations/{id}/stream", get(app_stream))
+        .route("/app", get(serve_app_html))
+        .route("/app/app.js", get(serve_app_js))
+        .route("/app/styles.css", get(serve_app_css))
         .nest("/api/v1", api)
         .merge(public::router())
         .with_state(state)
@@ -181,6 +186,22 @@ async fn serve_sdk() -> impl IntoResponse {
     (
         [(axum::http::header::CONTENT_TYPE, "application/javascript")],
         include_str!("../assets/sdk.js"),
+    )
+}
+
+async fn serve_app_html() -> impl IntoResponse {
+    axum::response::Html(include_str!("../web/index.html"))
+}
+async fn serve_app_js() -> impl IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "application/javascript")],
+        include_str!("../web/app.js"),
+    )
+}
+async fn serve_app_css() -> impl IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "text/css")],
+        include_str!("../web/styles.css"),
     )
 }
 
@@ -375,13 +396,32 @@ pub(crate) fn last_event_id(headers: &HeaderMap) -> Option<i64> {
         .and_then(|s| s.parse::<i64>().ok())
 }
 
-async fn stream(
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct AppStreamQuery {
+    token: Option<String>,
+}
+
+async fn app_stream(
     State(st): State<AppState>,
     Path(id): Path<i64>,
+    Query(q): Query<AppStreamQuery>,
     headers: HeaderMap,
-) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
+) -> Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>, StatusCode> {
+    if let Some(expected) = &st.api_token {
+        let qok = q.token.as_deref() == Some(expected.as_str());
+        let hok = headers
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .map(|t| ct_eq(t, expected))
+            .unwrap_or(false);
+        if !qok && !hok {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+    }
     let leid = last_event_id(&headers);
-    build_conversation_stream(&st, id, leid).await
+    Ok(build_conversation_stream(&st, id, leid).await)
 }
 
 #[derive(Debug, Clone)]
