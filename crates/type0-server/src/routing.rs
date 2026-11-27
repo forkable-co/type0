@@ -226,10 +226,12 @@ pub async fn maybe_suggest_articles(st: &AppState, conversation_id: i64, text: &
     let Ok(conv) = st.store.get_conversation(conversation_id).await else {
         return;
     };
-    // Only while unassigned and bot-owned, and before any reply/suggestion exists.
-    if conv.status != Status::Pending || conv.assignee_id.is_some() {
+    // Don't suggest on a closed conversation.
+    if conv.status == Status::Resolved {
         return;
     }
+    // Suggest only before anyone/anything has responded — gate on the absence of a non-incoming
+    // message (so it fires at most once, and independent of whether routing auto-assigned a human).
     let msgs = st
         .store
         .list_messages(conversation_id)

@@ -1383,6 +1383,16 @@ mod tests {
             )
             .await
             .unwrap();
+        // A team with a member so auto_assign claims the conversation — this used to SUPPRESS
+        // suggestions (the bug being fixed): suggestion must still fire on an auto-assigned ticket.
+        let hash = type0_auth::hash_password("pw").unwrap();
+        let agent = store
+            .create_agent("a@x", "Ann", &hash, "agent")
+            .await
+            .unwrap();
+        let team = store.create_team("t1").await.unwrap();
+        store.add_team_member(team.id, agent.id).await.unwrap();
+
         let mut state = AppState::new(Arc::new(store));
         state.channels = vec![Channel {
             token: "ch".into(),
@@ -1391,7 +1401,8 @@ mod tests {
             label: None,
             product: None,
         }];
-        state.routing = routing::parse(r#"{"suggest_articles":true}"#);
+        state.routing =
+            routing::parse(r#"{"suggest_articles":true,"auto_assign":true,"default_team":"t1"}"#);
         let app = router(state);
 
         let post = |uri: String, body: &str| {
@@ -1438,6 +1449,24 @@ mod tests {
             ))
             .await
             .unwrap();
+        // The conversation was auto-assigned to the team member …
+        let conv = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/conversations/{cid}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            json_body(conv).await["assignee_id"],
+            agent.id,
+            "auto-assigned"
+        );
+
+        // … and the suggestion STILL fired (the bug: auto-assign used to suppress it).
         let after1 = json_body(msgs(cid).await.unwrap()).await;
         let rows1 = after1.as_array().unwrap();
         let activities1 = rows1.iter().filter(|m| m["type"] == "activity").count();
