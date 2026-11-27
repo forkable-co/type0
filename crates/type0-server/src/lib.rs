@@ -76,6 +76,15 @@ pub struct AppState {
     pub session_ttl_secs: i64,
     /// SMTP sender for outbound email on email-kind channels; `None` disables native email send.
     pub mailer: Option<Arc<mailer::Mailer>>,
+    /// SLA targets for breach reporting; `None` disables SLA metrics.
+    pub sla: Option<SlaConfig>,
+}
+
+/// SLA targets (minutes) for first response and resolution. From `TYPE0_SLA`.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct SlaConfig {
+    pub response_mins: i64,
+    pub resolution_mins: i64,
 }
 
 /// Default agent session lifetime: 7 days.
@@ -92,6 +101,7 @@ impl AppState {
             routing: RoutingConfig::default(),
             session_ttl_secs: DEFAULT_SESSION_TTL_SECS,
             mailer: None,
+            sla: None,
         }
     }
 
@@ -576,9 +586,17 @@ async fn metrics(
     Query(q): Query<MetricsQuery>,
 ) -> ApiResult<impl IntoResponse> {
     let days = q.days.unwrap_or(30).clamp(1, 365);
-    let since = time::OffsetDateTime::now_utc().unix_timestamp() - days * 86_400;
-    let mut m = st.store.metrics(since).await?;
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let mut m = st.store.metrics(now - days * 86_400).await?;
     m.window_days = days;
+    if let Some(sla) = &st.sla {
+        let (resp, res) = st
+            .store
+            .sla_breaches(now, sla.response_mins * 60, sla.resolution_mins * 60)
+            .await?;
+        m.sla_response_breached = Some(resp);
+        m.sla_resolution_breached = Some(res);
+    }
     Ok(Json(m))
 }
 
@@ -864,6 +882,8 @@ pub struct Config {
     pub session_ttl_secs: i64,
     /// Optional SMTP sender for outbound email. From `TYPE0_SMTP` JSON.
     pub smtp: Option<SmtpConfig>,
+    /// Optional SLA targets for breach reporting. From `TYPE0_SLA` JSON.
+    pub sla: Option<SlaConfig>,
     /// Optional first-admin bootstrap, `"email:password:Name"` (`TYPE0_SEED_AGENT`). Created as an
     /// `admin` on boot if that email has no agent yet; otherwise ignored.
     pub seed_agent: Option<(String, String, String)>,
@@ -923,6 +943,8 @@ struct FileConfig {
     webhooks: Vec<WebhookSubscription>,
     #[serde(default)]
     smtp: Option<SmtpConfig>,
+    #[serde(default)]
+    sla: Option<SlaConfig>,
 }
 
 impl Default for FileConfig {
@@ -937,6 +959,7 @@ impl Default for FileConfig {
             routing: RoutingConfig::default(),
             webhooks: Vec::new(),
             smtp: None,
+            sla: None,
         }
     }
 }
@@ -994,6 +1017,13 @@ impl Config {
             }),
             Err(_) => file.smtp,
         };
+        let sla = match std::env::var("TYPE0_SLA") {
+            Ok(j) => serde_json::from_str(&j).unwrap_or_else(|e| {
+                tracing::error!("invalid TYPE0_SLA JSON: {e} — keeping file value");
+                file.sla
+            }),
+            Err(_) => file.sla,
+        };
         let seed_agent = env_nonempty("TYPE0_SEED_AGENT")
             .or(file.seed_agent)
             .as_deref()
@@ -1011,6 +1041,7 @@ impl Config {
                 .filter(|n| *n > 0)
                 .unwrap_or(file.session_ttl_secs),
             smtp,
+            sla,
             seed_agent,
         }
     }
@@ -1028,6 +1059,7 @@ pub async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     state.api_token = cfg.api_token.clone();
     state.routing = cfg.routing.clone();
     state.session_ttl_secs = cfg.session_ttl_secs;
+    state.sla = cfg.sla.clone();
     if let Some(smtp) = &cfg.smtp {
         match mailer::Mailer::from_config(smtp) {
             Ok(m) => {
@@ -1872,6 +1904,10 @@ mod tests {
             .unwrap();
         let mut state = AppState::new(Arc::new(store));
         state.api_token = Some("svc".into());
+        state.sla = Some(SlaConfig {
+            response_mins: 60,
+            resolution_mins: 480,
+        });
         let app = router(state);
 
         // Requires auth.
@@ -1904,6 +1940,9 @@ mod tests {
         assert_eq!(m["window_days"], 7);
         assert_eq!(m["open"], 1);
         assert_eq!(m["created"], 1);
+        // SLA fields present when configured; the fresh conversation isn't breaching yet.
+        assert_eq!(m["sla_response_breached"], 0);
+        assert_eq!(m["sla_resolution_breached"], 0);
     }
 
     #[tokio::test]

@@ -233,13 +233,18 @@
     api("GET", "/api/v1/metrics?days=" + $("ov-days").value).then(function (r) {
       if (!r.ok) { $("ov-tiles").innerHTML = '<div class="muted">' + (r.status === 401 ? "sign in" : "error") + "</div>"; $("ov-breakdowns").innerHTML = ""; return; }
       var m = r.data;
-      $("ov-tiles").innerHTML =
+      var tiles =
         tile("Open", m.open) +
         tile("Created (" + m.window_days + "d)", m.created) +
         tile("Resolved (" + m.window_days + "d)", m.resolved) +
         tile("Avg first response", fmtDur(m.avg_first_response_secs)) +
         tile("Avg resolution", fmtDur(m.avg_resolution_secs)) +
         tile("Messages in / out", (m.messages_incoming || 0) + " / " + (m.messages_outgoing || 0));
+      if (m.sla_response_breached != null) {
+        tiles += tile("SLA response breached", m.sla_response_breached) +
+          tile("SLA resolution breached", m.sla_resolution_breached);
+      }
+      $("ov-tiles").innerHTML = tiles;
       var byProduct = {};
       (m.by_channel || []).forEach(function (c) { var p = productOf(c.key); byProduct[p] = (byProduct[p] || 0) + c.count; });
       $("ov-breakdowns").innerHTML =

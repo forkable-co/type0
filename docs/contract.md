@@ -201,6 +201,7 @@ PATCH /conversations/1           { "status": "open", "assignee_id": null }      
   "contact": { "id": 42, "identifier": "nurse.jane", "name": "Jane" },
   "assignee_id": 3, "team_id": null, "labels": ["billing"],
   "attributes": { "tenant": "akld-central", "route": "/claims/acc45", "app_version": "1.8.2" },
+  "first_response_at": "…", "resolved_at": null,   // omitted when unset
   "last_activity_at": "…", "created_at": "…" }
 ```
 
@@ -406,12 +407,19 @@ desk snapshot. Breakdown counts (`by_*`, `open`, message totals) are over **all*
   "by_team":        [{ "id": 2, "count": 18 }, { "id": null, "count": 5 }],   // id null = no team
   "open_per_agent": [{ "id": 3, "count": 7 }, …],          // workload
   "created": 86, "resolved": 71,
-  "avg_first_response_secs": 540,     // creation → first outgoing (agent) message; null if none
-  "avg_resolution_secs": 10800,       // creation → resolution (approx: last activity on resolved)
-  "messages_incoming": 310, "messages_outgoing": 240, "messages_activity": 55
+  "avg_first_response_secs": 540,     // creation → first_response_at; null if none
+  "avg_resolution_secs": 10800,       // creation → resolved_at; null if none
+  "messages_incoming": 310, "messages_outgoing": 240, "messages_activity": 55,
+  "sla_response_breached": 4,          // only present when TYPE0_SLA is set
+  "sla_resolution_breached": 1
 }
 ```
 
-Times are seconds and **approximate** (resolution uses last-activity on resolved conversations, as
-type0 doesn't yet store a resolved-at timestamp). Medians and true deflection rate (help-center
-searches vs. conversations) are future refinements.
+Times are exact, from the `conversation.first_response_at` (stamped on the first agent reply) and
+`resolved_at` (stamped on resolve, cleared on reopen) timestamps.
+
+**SLA.** With `TYPE0_SLA = { "response_mins": 60, "resolution_mins": 480 }`, the metrics add
+`sla_response_breached` (open conversations older than the response target with **no** reply yet) and
+`sla_resolution_breached` (open conversations older than the resolution target). Per-priority targets
+and medians (vs. means), and a true deflection rate (help-center searches vs. conversations), are
+future refinements.

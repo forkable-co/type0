@@ -148,6 +148,12 @@ pub struct Metrics {
     pub messages_incoming: i64,
     pub messages_outgoing: i64,
     pub messages_activity: i64,
+    /// Open conversations past the first-response SLA with no reply yet (`None` if no SLA configured).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sla_response_breached: Option<i64>,
+    /// Open conversations past the resolution SLA (`None` if no SLA configured).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sla_resolution_breached: Option<i64>,
 }
 
 /// A widget channel (a product's embed tap). `token` is public (ships in the page); `hmac_secret`
@@ -285,6 +291,20 @@ pub struct Conversation {
     /// the store via a join; `None` only if the contact row is missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contact: Option<Contact>,
+    /// When the first `outgoing` (agent) reply was sent; `None` until then.
+    #[serde(
+        with = "time::serde::rfc3339::option",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub first_response_at: Option<OffsetDateTime>,
+    /// When the conversation was resolved; `None` while open (cleared if reopened).
+    #[serde(
+        with = "time::serde::rfc3339::option",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub resolved_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
