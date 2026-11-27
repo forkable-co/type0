@@ -112,6 +112,44 @@ pub struct Agent {
     pub created_at: OffsetDateTime,
 }
 
+/// A `(key, count)` bucket in a metrics breakdown (e.g. status → count).
+#[derive(Debug, Clone, Serialize)]
+pub struct Count {
+    pub key: String,
+    pub count: i64,
+}
+
+/// An `(id, count)` bucket where the dimension is an id (team/agent); `id` may be null (unassigned).
+#[derive(Debug, Clone, Serialize)]
+pub struct IdCount {
+    pub id: Option<i64>,
+    pub count: i64,
+}
+
+/// Desk reporting snapshot (contract §15). Counts are over all conversations; `created`/`resolved`
+/// and the averages are over the trailing `window_days`. Times are in seconds and approximate.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Metrics {
+    pub window_days: i64,
+    /// Non-resolved conversations right now.
+    pub open: i64,
+    pub by_status: Vec<Count>,
+    pub by_priority: Vec<Count>,
+    pub by_channel: Vec<Count>,
+    pub by_team: Vec<IdCount>,
+    /// Non-resolved conversations per assignee (workload).
+    pub open_per_agent: Vec<IdCount>,
+    pub created: i64,
+    pub resolved: i64,
+    /// Mean time from conversation creation to the first `outgoing` (agent) message.
+    pub avg_first_response_secs: Option<i64>,
+    /// Mean time from creation to resolution (approximated by last activity on resolved conversations).
+    pub avg_resolution_secs: Option<i64>,
+    pub messages_incoming: i64,
+    pub messages_outgoing: i64,
+    pub messages_activity: i64,
+}
+
 /// A widget channel (a product's embed tap). `token` is public (ships in the page); `hmac_secret`
 /// validates host-vouched identities. Seeded from config, then managed at runtime (contract §2–§3).
 #[derive(Clone, Debug, Serialize, Deserialize)]

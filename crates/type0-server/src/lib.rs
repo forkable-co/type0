@@ -190,6 +190,7 @@ pub fn router(state: AppState) -> Router {
     // configured; open in local dev).
     let api = Router::new()
         .route("/me", get(auth::me))
+        .route("/metrics", get(metrics))
         .route("/intake/email", axum::routing::post(intake::email))
         .route("/agents", get(auth::list_agents).post(auth::create_agent))
         .route("/articles", get(list_articles).post(create_article))
@@ -539,6 +540,24 @@ async fn delete_article(
 
 async fn list_teams(State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
     Ok(Json(st.store.list_teams().await?))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct MetricsQuery {
+    days: Option<i64>,
+}
+
+/// Desk reporting — aggregate counts plus windowed throughput/latency (any authenticated caller).
+async fn metrics(
+    State(st): State<AppState>,
+    Query(q): Query<MetricsQuery>,
+) -> ApiResult<impl IntoResponse> {
+    let days = q.days.unwrap_or(30).clamp(1, 365);
+    let since = time::OffsetDateTime::now_utc().unix_timestamp() - days * 86_400;
+    let mut m = st.store.metrics(since).await?;
+    m.window_days = days;
+    Ok(Json(m))
 }
 
 #[derive(Deserialize)]
@@ -1783,6 +1802,56 @@ mod tests {
             public_contact("ch_new").await.unwrap().status(),
             StatusCode::NOT_FOUND
         );
+    }
+
+    #[tokio::test]
+    async fn metrics_endpoint() {
+        let store = type0_store::SqliteStore::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        store.create_contact(None, None, None).await.unwrap();
+        store
+            .create_conversation(NewConversation {
+                channel: "web".into(),
+                contact_id: 1,
+                priority: None,
+            })
+            .await
+            .unwrap();
+        let mut state = AppState::new(Arc::new(store));
+        state.api_token = Some("svc".into());
+        let app = router(state);
+
+        // Requires auth.
+        assert_eq!(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/v1/metrics")
+                        .body(Body::empty())
+                        .unwrap()
+                )
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/metrics?days=7")
+                    .header("authorization", "Bearer svc")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let m = json_body(res).await;
+        assert_eq!(m["window_days"], 7);
+        assert_eq!(m["open"], 1);
+        assert_eq!(m["created"], 1);
     }
 
     #[tokio::test]

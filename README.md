@@ -91,6 +91,10 @@ TYPE0_ROUTING='{
 
 The dashboard shows a team chip per conversation, a team filter, and a per-conversation team selector.
 
+**Reporting.** `GET /api/v1/metrics?days=30` returns a desk snapshot — open/created/resolved volumes,
+breakdowns by status / priority / product / team, open-per-agent workload, message counts, and
+approximate average first-response and resolution times. The dashboard's **Overview** tab renders it.
+
 **Email / async intake.** Tickets can arrive by more than the widget. type0 owns no SMTP — a host's
 email provider (SendGrid, Mailgun, Postmark, SES, …) is received by the host's glue, which POSTs a
 normalized message to `POST /api/v1/intake/email` (`{channel, from, subject?, text}`). It becomes an

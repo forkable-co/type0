@@ -202,12 +202,53 @@
   var kbCur = null; // id being edited, or null for a new article
 
   function showView(name) {
-    ["queue", "kb", "channels"].forEach(function (v) {
+    ["queue", "overview", "kb", "channels"].forEach(function (v) {
       $("view-" + v).hidden = name !== v;
       $("nav-" + v).className = name === v ? "active" : "";
     });
     if (name === "kb") loadArticles();
     if (name === "channels") loadChannelsAdmin();
+    if (name === "overview") loadOverview();
+  }
+
+  // ---- overview (desk metrics) ----
+  function fmtDur(secs) {
+    if (secs == null) return "—";
+    secs = Math.round(secs);
+    if (secs < 60) return secs + "s";
+    var m = Math.round(secs / 60);
+    if (m < 60) return m + "m";
+    return Math.floor(m / 60) + "h " + (m % 60) + "m";
+  }
+  function tile(label, val) {
+    return '<div class="tile"><div class="tv">' + esc(val) + '</div><div class="tl">' + esc(label) + "</div></div>";
+  }
+  function breakdown(title, rows) {
+    var items = rows.map(function (r) {
+      return '<div class="bd-row"><span>' + esc(r.label) + '</span><span class="bd-n">' + r.count + "</span></div>";
+    }).join("");
+    return '<div class="bd"><h3>' + esc(title) + "</h3>" + (items || '<div class="muted">none</div>') + "</div>";
+  }
+  function loadOverview() {
+    api("GET", "/api/v1/metrics?days=" + $("ov-days").value).then(function (r) {
+      if (!r.ok) { $("ov-tiles").innerHTML = '<div class="muted">' + (r.status === 401 ? "sign in" : "error") + "</div>"; $("ov-breakdowns").innerHTML = ""; return; }
+      var m = r.data;
+      $("ov-tiles").innerHTML =
+        tile("Open", m.open) +
+        tile("Created (" + m.window_days + "d)", m.created) +
+        tile("Resolved (" + m.window_days + "d)", m.resolved) +
+        tile("Avg first response", fmtDur(m.avg_first_response_secs)) +
+        tile("Avg resolution", fmtDur(m.avg_resolution_secs)) +
+        tile("Messages in / out", (m.messages_incoming || 0) + " / " + (m.messages_outgoing || 0));
+      var byProduct = {};
+      (m.by_channel || []).forEach(function (c) { var p = productOf(c.key); byProduct[p] = (byProduct[p] || 0) + c.count; });
+      $("ov-breakdowns").innerHTML =
+        breakdown("By status", (m.by_status || []).map(function (c) { return { label: c.key, count: c.count }; })) +
+        breakdown("By priority", (m.by_priority || []).map(function (c) { return { label: c.key, count: c.count }; })) +
+        breakdown("By product", Object.keys(byProduct).map(function (k) { return { label: k, count: byProduct[k] }; })) +
+        breakdown("By team", (m.by_team || []).map(function (c) { return { label: c.id == null ? "— no team" : teamName(c.id), count: c.count }; })) +
+        breakdown("Open per agent", (m.open_per_agent || []).map(function (c) { return { label: nameOf(c.id), count: c.count }; }));
+    });
   }
 
   // ---- channels admin (runtime-managed widget taps) ----
@@ -338,8 +379,10 @@
 
   // ---- wiring ----
   $("nav-queue").onclick = function () { showView("queue"); };
+  $("nav-overview").onclick = function () { showView("overview"); };
   $("nav-kb").onclick = function () { showView("kb"); };
   $("nav-channels").onclick = function () { showView("channels"); };
+  $("ov-days").onchange = loadOverview;
   $("ch-new").onclick = newChannel;
   $("ch-save").onclick = saveChannel;
   $("ch-delete").onclick = deleteChannel;
