@@ -1,0 +1,47 @@
+# type0 configuration. Copy to `type0.toml` (or point TYPE0_CONFIG at it).
+# Every value here can also be set via a TYPE0_* environment variable, which OVERRIDES the file —
+# so secrets can stay in env while structure lives here. A missing file is fine (defaults apply).
+
+bind_addr = "0.0.0.0:4000"
+database_url = "sqlite://type0.db"          # or postgres://user:pass@host/db
+
+# Service bearer token for the Application API. Omit = open (dev only). Prefer setting TYPE0_API_TOKEN in env.
+# api_token = "change-me-service-token"
+
+# First admin, created once on boot if absent. Prefer TYPE0_SEED_AGENT in env (it's a credential).
+# seed_agent = "admin@example.org:change-me:Admin"
+
+session_ttl_secs = 604800                   # agent session lifetime (7 days)
+
+# Widget channels — one per product tap. hmac_secret required when identity_required = true.
+[[channels]]
+token = "ch_web"
+product = "myapp"
+label = "Web"
+identity_required = false
+# hmac_secret = "..."
+
+# [[channels]]
+# token = "ch_mobile"
+# product = "myapp"
+# label = "Mobile"
+
+# Routing / triage.
+[routing]
+auto_assign = true
+default_team = "tier1"
+suggest_articles = true
+
+[[routing.rules]]
+match = { any_keyword = ["down", "outage", "urgent"] }
+set = { priority = "urgent", team = "tier1" }
+
+[[routing.rules]]
+match = { product = "myapp", any_keyword = ["billing", "invoice", "refund"] }
+set = { team = "billing" }
+
+# Outbound webhooks.
+# [[webhooks]]
+# url = "https://host.example.org/type0-webhook"
+# secret = "..."
+# events = ["message.created", "conversation.updated"]

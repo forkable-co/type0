@@ -749,35 +749,124 @@ fn parse_seed_agent(raw: &str) -> Option<(String, String, String)> {
     ))
 }
 
+fn default_bind_addr() -> String {
+    "0.0.0.0:4000".into()
+}
+fn default_database_url() -> String {
+    "sqlite://type0.db".into()
+}
+fn default_session_ttl() -> i64 {
+    DEFAULT_SESSION_TTL_SECS
+}
+
+/// The file-loadable shape of [`Config`] (TOML via figment). Channels/routing/webhooks are native
+/// TOML here (arrays of tables / tables), not JSON strings. Every field has a default so a missing
+/// or partial file still deserializes.
+#[derive(serde::Deserialize)]
+struct FileConfig {
+    #[serde(default = "default_bind_addr")]
+    bind_addr: String,
+    #[serde(default = "default_database_url")]
+    database_url: String,
+    #[serde(default)]
+    api_token: Option<String>,
+    /// `"email:password:Name"` — parsed the same as the env var.
+    #[serde(default)]
+    seed_agent: Option<String>,
+    #[serde(default = "default_session_ttl")]
+    session_ttl_secs: i64,
+    #[serde(default)]
+    channels: Vec<Channel>,
+    #[serde(default)]
+    routing: RoutingConfig,
+    #[serde(default)]
+    webhooks: Vec<WebhookSubscription>,
+}
+
+impl Default for FileConfig {
+    fn default() -> Self {
+        FileConfig {
+            bind_addr: default_bind_addr(),
+            database_url: default_database_url(),
+            api_token: None,
+            seed_agent: None,
+            session_ttl_secs: default_session_ttl(),
+            channels: Vec::new(),
+            routing: RoutingConfig::default(),
+            webhooks: Vec::new(),
+        }
+    }
+}
+
+fn env_nonempty(key: &str) -> Option<String> {
+    std::env::var(key).ok().filter(|s| !s.is_empty())
+}
+
 impl Config {
-    pub fn from_env() -> Self {
+    /// Load configuration from a TOML file (`TYPE0_CONFIG`, default `type0.toml`), then let `TYPE0_*`
+    /// environment variables override each field. A missing file is fine (defaults apply); a present
+    /// but malformed file is logged and ignored. This keeps the env-only setup working while allowing
+    /// a file to hold the structured bits (channels, routing, webhooks).
+    pub fn load() -> Self {
+        use figment::providers::{Format, Toml};
+        let path = std::env::var("TYPE0_CONFIG").unwrap_or_else(|_| "type0.toml".into());
+        let present = std::path::Path::new(&path).exists();
+        let file: FileConfig = figment::Figment::new()
+            .merge(Toml::file(&path))
+            .extract()
+            .unwrap_or_else(|e| {
+                if present {
+                    tracing::error!("failed to parse config file {path}: {e} — using defaults");
+                }
+                FileConfig::default()
+            });
+        if present {
+            tracing::info!("loaded config from {path} (TYPE0_* env vars override)");
+        }
+
+        // env overrides (a present env var wins over the file value).
+        let api_token = match std::env::var("TYPE0_API_TOKEN") {
+            Ok(v) => Some(v).filter(|s| !s.is_empty()),
+            Err(_) => file.api_token.filter(|s| !s.is_empty()),
+        };
+        let channels = match std::env::var("TYPE0_CHANNELS") {
+            Ok(j) => serde_json::from_str(&j).unwrap_or_else(|e| {
+                tracing::error!("invalid TYPE0_CHANNELS JSON: {e} — keeping file value");
+                file.channels
+            }),
+            Err(_) => file.channels,
+        };
+        let routing = match std::env::var("TYPE0_ROUTING") {
+            Ok(j) => routing::parse(&j),
+            Err(_) => file.routing,
+        };
+        let webhooks = match std::env::var("TYPE0_WEBHOOKS") {
+            Ok(j) => webhook::parse_subscriptions(&j),
+            Err(_) => file.webhooks,
+        };
+        let seed_agent = env_nonempty("TYPE0_SEED_AGENT")
+            .or(file.seed_agent)
+            .as_deref()
+            .and_then(parse_seed_agent);
+
         Config {
-            bind_addr: std::env::var("TYPE0_BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:4000".into()),
-            database_url: std::env::var("TYPE0_DATABASE_URL")
-                .unwrap_or_else(|_| "sqlite://type0.db".into()),
-            api_token: std::env::var("TYPE0_API_TOKEN")
-                .ok()
-                .filter(|s| !s.is_empty()),
-            webhooks: std::env::var("TYPE0_WEBHOOKS")
-                .map(|j| webhook::parse_subscriptions(&j))
-                .unwrap_or_default(),
-            channels: std::env::var("TYPE0_CHANNELS")
-                .ok()
-                .and_then(|j| serde_json::from_str(&j).ok())
-                .unwrap_or_default(),
-            routing: std::env::var("TYPE0_ROUTING")
-                .map(|j| routing::parse(&j))
-                .unwrap_or_default(),
-            session_ttl_secs: std::env::var("TYPE0_SESSION_TTL_SECS")
-                .ok()
+            bind_addr: env_nonempty("TYPE0_BIND_ADDR").unwrap_or(file.bind_addr),
+            database_url: env_nonempty("TYPE0_DATABASE_URL").unwrap_or(file.database_url),
+            api_token,
+            webhooks,
+            channels,
+            routing,
+            session_ttl_secs: env_nonempty("TYPE0_SESSION_TTL_SECS")
                 .and_then(|s| s.parse::<i64>().ok())
                 .filter(|n| *n > 0)
-                .unwrap_or(DEFAULT_SESSION_TTL_SECS),
-            seed_agent: std::env::var("TYPE0_SEED_AGENT")
-                .ok()
-                .as_deref()
-                .and_then(parse_seed_agent),
+                .unwrap_or(file.session_ttl_secs),
+            seed_agent,
         }
+    }
+
+    /// Backwards-compatible alias; configuration now also reads a file. See [`Config::load`].
+    pub fn from_env() -> Self {
+        Self::load()
     }
 }
 
@@ -1493,5 +1582,53 @@ mod tests {
             .filter(|m| m["type"] == "activity")
             .count();
         assert_eq!(activities2, 1, "no duplicate suggestion on later messages");
+    }
+
+    #[test]
+    fn config_loads_from_file_with_env_override() {
+        let toml = r#"
+bind_addr = "127.0.0.1:9999"
+database_url = "sqlite://file.db"
+session_ttl_secs = 123
+seed_agent = "admin@file:pw:File Admin"
+
+[[channels]]
+token = "ch_file"
+product = "fromfile"
+identity_required = false
+
+[routing]
+suggest_articles = true
+"#;
+        let path = std::env::temp_dir().join(format!("type0-cfg-{}.toml", std::process::id()));
+        std::fs::write(&path, toml).unwrap();
+        // Clean slate for the vars this test touches.
+        for k in ["TYPE0_BIND_ADDR", "TYPE0_CHANNELS", "TYPE0_ROUTING"] {
+            std::env::remove_var(k);
+        }
+        std::env::set_var("TYPE0_CONFIG", &path);
+
+        let c = Config::load();
+        assert_eq!(c.bind_addr, "127.0.0.1:9999");
+        assert_eq!(c.database_url, "sqlite://file.db");
+        assert_eq!(c.session_ttl_secs, 123);
+        assert_eq!(c.channels.len(), 1);
+        assert_eq!(c.channels[0].token, "ch_file");
+        assert_eq!(c.channels[0].product.as_deref(), Some("fromfile"));
+        assert!(c.routing.suggest_articles);
+        assert_eq!(
+            c.seed_agent
+                .as_ref()
+                .map(|(e, _, n)| (e.as_str(), n.as_str())),
+            Some(("admin@file", "File Admin"))
+        );
+
+        // An env var overrides the file value.
+        std::env::set_var("TYPE0_BIND_ADDR", "0.0.0.0:1234");
+        assert_eq!(Config::load().bind_addr, "0.0.0.0:1234");
+
+        std::env::remove_var("TYPE0_BIND_ADDR");
+        std::env::remove_var("TYPE0_CONFIG");
+        let _ = std::fs::remove_file(&path);
     }
 }

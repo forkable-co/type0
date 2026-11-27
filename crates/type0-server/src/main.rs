@@ -9,5 +9,5 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
 
-    type0_server::run(type0_server::Config::from_env()).await
+    type0_server::run(type0_server::Config::load()).await
 }

@@ -38,3 +38,4 @@ argon2 = { version = "0.5", features = ["std"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 futures = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+figment = { version = "0.10", features = ["toml"] }
