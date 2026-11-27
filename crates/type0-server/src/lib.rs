@@ -23,6 +23,13 @@ use tokio_stream::wrappers::BroadcastStream;
 use type0_core::*;
 use type0_store::{Store, StoreError};
 
+mod webhook;
+pub use webhook::WebhookSubscription;
+
+use axum::extract::Request;
+use axum::http::header::AUTHORIZATION;
+use axum::middleware::{self, Next};
+
 /// A server→client event pushed over SSE (and, later, outbound webhooks).
 #[derive(Debug, Clone)]
 pub struct StreamEvent {
@@ -37,12 +44,18 @@ pub struct StreamEvent {
 pub struct AppState {
     pub store: Arc<dyn Store>,
     pub bus: broadcast::Sender<StreamEvent>,
+    /// Bearer token required on the Application API; `None` disables auth (local dev).
+    pub api_token: Option<String>,
 }
 
 impl AppState {
     pub fn new(store: Arc<dyn Store>) -> Self {
         let (bus, _) = broadcast::channel(1024);
-        Self { store, bus }
+        Self {
+            store,
+            bus,
+            api_token: None,
+        }
     }
 
     fn publish(
@@ -88,28 +101,67 @@ impl IntoResponse for ApiError {
 type ApiResult<T> = std::result::Result<T, ApiError>;
 
 pub fn router(state: AppState) -> Router {
-    Router::new()
-        .route("/health", get(health))
-        .route("/api/v1/contacts", axum::routing::post(create_contact))
-        .route("/api/v1/contacts/{id}", get(get_contact))
+    // Application API — Bearer-protected (when a token is configured).
+    let api = Router::new()
+        .route("/contacts", axum::routing::post(create_contact))
+        .route("/contacts/{id}", get(get_contact))
         .route(
-            "/api/v1/conversations",
+            "/conversations",
             get(list_conversations).post(create_conversation),
         )
         .route(
-            "/api/v1/conversations/{id}",
+            "/conversations/{id}",
             get(get_conversation).patch(patch_conversation),
         )
         .route(
-            "/api/v1/conversations/{id}/messages",
+            "/conversations/{id}/messages",
             get(list_messages).post(create_message),
         )
-        .route("/api/v1/conversations/{id}/stream", get(stream))
+        .route("/conversations/{id}/stream", get(stream))
+        .route_layer(middleware::from_fn_with_state(state.clone(), bearer_auth));
+
+    Router::new()
+        .route("/health", get(health))
+        .nest("/api/v1", api)
         .with_state(state)
 }
 
 async fn health() -> &'static str {
     "ok"
+}
+
+/// Constant-time string compare (avoids leaking the token via timing).
+fn ct_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Bearer-token guard for the Application API. No configured token ⇒ open (local dev).
+async fn bearer_auth(
+    State(st): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    if let Some(expected) = &st.api_token {
+        let ok = req
+            .headers()
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .map(|t| ct_eq(t, expected))
+            .unwrap_or(false);
+        if !ok {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+    }
+    Ok(next.run(req).await)
 }
 
 #[derive(Deserialize)]
@@ -274,6 +326,10 @@ async fn stream(
 pub struct Config {
     pub bind_addr: String,
     pub database_url: String,
+    /// Bearer token for the Application API; `None` ⇒ auth disabled (local dev).
+    pub api_token: Option<String>,
+    /// Outbound webhook subscriptions (incl. the triage hook). From `TYPE0_WEBHOOKS` JSON.
+    pub webhooks: Vec<WebhookSubscription>,
 }
 
 impl Config {
@@ -282,6 +338,12 @@ impl Config {
             bind_addr: std::env::var("TYPE0_BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:4000".into()),
             database_url: std::env::var("TYPE0_DATABASE_URL")
                 .unwrap_or_else(|_| "sqlite://type0.db".into()),
+            api_token: std::env::var("TYPE0_API_TOKEN")
+                .ok()
+                .filter(|s| !s.is_empty()),
+            webhooks: std::env::var("TYPE0_WEBHOOKS")
+                .map(|j| webhook::parse_subscriptions(&j))
+                .unwrap_or_default(),
         }
     }
 }
@@ -289,9 +351,16 @@ impl Config {
 /// Boot the store and serve. Thin `main.rs` just calls this.
 pub async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     let store = type0_store::SqliteStore::connect(&cfg.database_url).await?;
-    let state = AppState::new(Arc::new(store));
-    let app = router(state).layer(tower_http::trace::TraceLayer::new_for_http());
+    let mut state = AppState::new(Arc::new(store));
+    state.api_token = cfg.api_token.clone();
+    if state.api_token.is_none() {
+        tracing::warn!("TYPE0_API_TOKEN unset — Application API is unauthenticated (dev mode)");
+    }
 
+    // Outbound webhook dispatcher consumes the same bus the SSE streams do.
+    webhook::spawn_dispatcher(state.bus.subscribe(), cfg.webhooks.clone());
+
+    let app = router(state).layer(tower_http::trace::TraceLayer::new_for_http());
     let listener = tokio::net::TcpListener::bind(&cfg.bind_addr).await?;
     tracing::info!("type0-server listening on {}", cfg.bind_addr);
     axum::serve(listener, app).await?;
@@ -373,5 +442,57 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn bearer_auth_enforced() {
+        let store = type0_store::SqliteStore::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let mut state = AppState::new(Arc::new(store));
+        state.api_token = Some("secret-token".into());
+        let app = router(state);
+
+        let req = |auth: Option<&str>| {
+            let mut b = Request::builder().uri("/api/v1/conversations");
+            if let Some(a) = auth {
+                b = b.header("authorization", a);
+            }
+            b.body(Body::empty()).unwrap()
+        };
+
+        // Missing / wrong token → 401; correct → 200; health stays open.
+        assert_eq!(
+            app.clone().oneshot(req(None)).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            app.clone()
+                .oneshot(req(Some("Bearer nope")))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            app.clone()
+                .oneshot(req(Some("Bearer secret-token")))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            app.oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap()
+            )
+            .await
+            .unwrap()
+            .status(),
+            StatusCode::OK
+        );
     }
 }
