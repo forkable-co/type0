@@ -2,8 +2,11 @@
 
 A lean, sovereign, self-hostable **helpdesk / support tool for the social sector**.
 
-> **Status: private, early design.** No license yet — all rights reserved until the non-profit /
-> fork model is decided. Not yet open source; not yet built.
+> **Status: private, working.** Core product is built and runs on SQLite and Postgres: help-center
+> deflection, embeddable help-first widget, multi-product unified agent queue, rule-based routing
+> (P1 detection, least-loaded auto-assign), per-agent auth with hardened sessions, teams, and a
+> Docker/compose deploy. No license yet — all rights reserved until the non-profit / fork model is
+> decided; not yet open source.
 
 ## Why
 
@@ -113,6 +116,33 @@ Embed the widget in a host page:
   window.type0.setUser("user-123", { name: "Jane", identifier_hash: "<hmac>" });
 </script>
 ```
+
+## Deploy
+
+One small binary + one database. The image embeds all web/widget assets, so it's the only thing to ship.
+
+```sh
+cp deploy.env.example .env      # set TYPE0_API_TOKEN and TYPE0_SEED_AGENT at minimum
+docker compose up -d --build    # single box: SQLite on a named volume (type0-data)
+```
+
+type0 is then on `http://<host>:4000` — agent dashboard at `/app`, widget SDK at `/widget/v1/sdk.js`.
+Put it behind a reverse proxy (Caddy/nginx/Traefik) for TLS; the widget needs HTTPS in production.
+
+Postgres instead of SQLite (multi-tenant / larger installs):
+
+```sh
+# in .env: TYPE0_DATABASE_URL=postgres://type0:<pw>@postgres/type0  and POSTGRES_PASSWORD=<pw>
+docker compose --profile postgres up -d --build
+```
+
+**Schema migrations** run automatically on boot: an append-only, versioned migrator (tracked in a
+`_type0_migrations` table) applies any unapplied steps inside a transaction, on both SQLite and
+Postgres — so upgrading the image safely evolves an existing database. Data lives in the `type0-data`
+(SQLite) or `pg-data` (Postgres) volume; back those up.
+
+> Image note: the runtime is `debian-slim` running as a non-root user. A static-musl / multi-arch
+> (arm64 for Raspberry Pi) image is a planned size optimisation.
 
 ## Docs
 
