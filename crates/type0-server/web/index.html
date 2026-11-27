@@ -10,8 +10,13 @@
 <header>
   <div class="brand">type0 <span class="muted">agent</span></div>
   <div class="tokenbar">
-    <input id="token" type="password" placeholder="API token (if required)" autocomplete="off" />
-    <button id="savetok">Save</button>
+    <span id="login">
+      <input id="email" type="email" placeholder="email" autocomplete="username" />
+      <input id="password" type="password" placeholder="password" autocomplete="current-password" />
+      <button id="signin">Sign in</button>
+    </span>
+    <span id="whoami" class="muted" hidden></span>
+    <button id="signout" hidden>Sign out</button>
     <span id="conn" class="muted"></span>
   </div>
 </header>
@@ -36,6 +41,11 @@
         <option value="low">low</option>
         <option value="none">none</option>
       </select>
+      <select id="f-assignee" title="Assignee">
+        <option value="">anyone</option>
+        <option value="mine">mine</option>
+        <option value="unassigned">unassigned</option>
+      </select>
       <button id="refresh" title="Refresh">↻</button>
     </div>
     <ul id="list"></ul>
@@ -49,6 +59,9 @@
         <button data-status="snoozed">Snooze</button>
         <button data-status="resolved">Resolve</button>
         <button data-priority="urgent" class="urgent">P1</button>
+        <span class="spacer"></span>
+        <button id="assignme">Assign to me</button>
+        <button id="unassign">Unassign</button>
       </div>
       <div class="replybar">
         <input id="reply" placeholder="Reply to the contact…" autocomplete="off" />

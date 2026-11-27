@@ -1,8 +1,10 @@
-// type0 agent dashboard (thin slice): queue + conversation + reply over SSE.
+// type0 agent dashboard: login → unified queue → conversation → reply/assign, live over SSE.
 (function () {
   var $ = function (id) { return document.getElementById(id); };
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]; }); };
   var token = localStorage.getItem("type0_token") || "";
+  var me = null;         // the signed-in agent (null = service token / anonymous dev)
+  var agents = {};       // agent id -> agent (for assignee names)
   var cur = null;        // current conversation id
   var es = null;         // EventSource
   var seen = {};         // message ids rendered
@@ -12,6 +14,11 @@
   function productOf(channel) {
     var m = chans[channel];
     return (m && m.product) || channel || "—";
+  }
+  function nameOf(agentId) {
+    if (agentId == null) return "";
+    var a = agents[agentId];
+    return a ? a.name : "#" + agentId;
   }
 
   function headers(json) {
@@ -25,6 +32,47 @@
       .then(function (r) { return r.json().catch(function () { return null; }).then(function (d) { return { ok: r.ok, status: r.status, data: d }; }); });
   }
   var fmtTime = function (s) { try { return new Date(s).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); } catch (e) { return ""; } };
+
+  // ---- auth ----
+  function setToken(t) {
+    token = t || "";
+    if (t) localStorage.setItem("type0_token", t); else localStorage.removeItem("type0_token");
+  }
+  function renderWhoami() {
+    var signedIn = !!token;
+    $("login").hidden = signedIn;
+    $("signout").hidden = !signedIn;
+    $("whoami").hidden = !signedIn;
+    $("whoami").textContent = signedIn ? (me ? ("Signed in as " + me.name + (me.role === "admin" ? " · admin" : "")) : "service token") : "";
+    $("assignme").disabled = !me;
+  }
+  function signin() {
+    var email = $("email").value.trim(), password = $("password").value;
+    if (!email || !password) return;
+    api("POST", "/auth/login", { email: email, password: password }).then(function (r) {
+      if (!r.ok) { $("conn").textContent = "sign-in failed"; return; }
+      $("conn").textContent = "";
+      setToken(r.data && r.data.token); me = r.data && r.data.agent;
+      $("password").value = "";
+      renderWhoami(); start();
+    });
+  }
+  function signout() {
+    api("POST", "/auth/logout").then(function () {
+      setToken(null); me = null; agents = {}; renderWhoami();
+      $("list").innerHTML = ""; $("messages").innerHTML = ""; $("composer").hidden = true;
+    });
+  }
+  function loadMe() {
+    if (!token) { me = null; return Promise.resolve(); }
+    return api("GET", "/api/v1/me").then(function (r) { me = r.ok ? r.data : null; renderWhoami(); });
+  }
+  function loadAgents() {
+    return api("GET", "/api/v1/agents").then(function (r) {
+      agents = {};
+      if (r.ok && Array.isArray(r.data)) r.data.forEach(function (a) { agents[a.id] = a; });
+    });
+  }
 
   // ---- channel directory (products this desk serves) ----
   function loadChannels() {
@@ -54,25 +102,28 @@
     if (st) q.push("status=" + st);
     if (pr) q.push("priority=" + pr);
     api("GET", "/api/v1/conversations" + (q.length ? "?" + q.join("&") : "")).then(function (r) {
-      if (!r.ok) { $("conn").textContent = r.status === 401 ? "auth required" : "error"; return; }
-      $("conn").textContent = "";
+      if (!r.ok) { $("conn").textContent = r.status === 401 ? "sign in to view the queue" : "error"; return; }
+      if (!token || me || r.status === 200) $("conn").textContent = $("conn").textContent === "error" ? "" : $("conn").textContent;
       renderQueue(r.data || []);
     });
   }
   function renderQueue(rows) {
-    // Product filter is client-side: one product may span several channel taps, so we group by the
-    // resolved product rather than a single channel token. (Move server-side when paging lands.)
-    var pf = $("f-product").value;
+    // Product + assignee filters are client-side: a product may span several channel taps, and the
+    // assignee filter ("mine"/"unassigned") can't be a single server param. (Move server-side with paging.)
+    var pf = $("f-product").value, af = $("f-assignee").value;
     if (pf) rows = rows.filter(function (c) { return productOf(c.channel) === pf; });
+    if (af === "mine" && me) rows = rows.filter(function (c) { return c.assignee_id === me.id; });
+    else if (af === "unassigned") rows = rows.filter(function (c) { return c.assignee_id == null; });
     var ul = $("list"); ul.innerHTML = "";
     rows.forEach(function (c) {
       var li = document.createElement("li");
       if (c.id === cur) li.className = "sel";
+      var who = c.assignee_id != null ? ' <span class="who">@' + esc(nameOf(c.assignee_id)) + "</span>" : "";
       li.innerHTML =
         '<div class="row-top"><span>#' + c.id + " · " + esc((c.contact && (c.contact.name || c.contact.identifier)) || "contact") + "</span>" +
         '<span class="chip ' + c.priority + '">' + c.priority + "</span></div>" +
         '<div class="row-sub"><span class="chip product">' + esc(productOf(c.channel)) + '</span> ' +
-        '<span class="chip ' + c.status + '">' + c.status + "</span> " + fmtTime(c.last_activity_at) + "</div>";
+        '<span class="chip ' + c.status + '">' + c.status + "</span>" + who + " " + fmtTime(c.last_activity_at) + "</div>";
       li.onclick = function () { openConversation(c.id); };
       ul.appendChild(li);
     });
@@ -88,10 +139,11 @@
     $("messages").scrollTop = $("messages").scrollHeight;
   }
   function setHead(c) {
+    var who = c.assignee_id != null ? '<span class="who">@' + esc(nameOf(c.assignee_id)) + "</span>" : '<span class="muted">unassigned</span>';
     $("thread-head").innerHTML =
       "<strong>#" + c.id + "</strong> " + esc((c.contact && (c.contact.name || c.contact.identifier)) || "") +
       ' <span class="chip product">' + esc(productOf(c.channel)) + '</span>' +
-      ' <span class="chip ' + c.status + '">' + c.status + '</span> <span class="chip ' + c.priority + '">' + c.priority + "</span>";
+      ' <span class="chip ' + c.status + '">' + c.status + '</span> <span class="chip ' + c.priority + '">' + c.priority + "</span> " + who;
   }
   function openConversation(id) {
     cur = id; seen = {};
@@ -119,17 +171,27 @@
   function patch(body) { if (cur) api("PATCH", "/api/v1/conversations/" + cur, body).then(function (r) { if (r.ok) { setHead(r.data); loadQueue(); } }); }
 
   // ---- wiring ----
-  $("savetok").onclick = function () { token = $("token").value.trim(); localStorage.setItem("type0_token", token); loadChannels().then(loadQueue); };
-  $("token").value = token;
+  $("signin").onclick = signin;
+  $("signout").onclick = signout;
+  $("password").addEventListener("keydown", function (e) { if (e.key === "Enter") signin(); });
   $("refresh").onclick = loadQueue;
   $("f-product").onchange = loadQueue;
   $("f-status").onchange = loadQueue;
   $("f-priority").onchange = loadQueue;
+  $("f-assignee").onchange = loadQueue;
   $("send").onclick = send;
   $("reply").addEventListener("keydown", function (e) { if (e.key === "Enter") send(); });
+  $("assignme").onclick = function () { if (me) patch({ assignee_id: me.id }); };
+  $("unassign").onclick = function () { patch({ assignee_id: null }); };
   Array.prototype.forEach.call(document.querySelectorAll(".statusbtns button"), function (b) {
     b.onclick = function () { b.dataset.status ? patch({ status: b.dataset.status }) : patch({ priority: b.dataset.priority }); };
   });
-  loadChannels().then(loadQueue);
+
+  // Load identity + directories, then the queue. Re-run after sign-in.
+  function start() {
+    loadMe().then(loadAgents).then(loadChannels).then(loadQueue);
+  }
+  renderWhoami();
+  start();
   setInterval(loadQueue, 5000);
 })();

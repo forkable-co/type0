@@ -98,6 +98,20 @@ impl MessageType {
     }
 }
 
+/// A support agent (a human who works the queue). `password_hash` is never part of this type — it
+/// stays inside the store and is only read during login.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Agent {
+    pub id: i64,
+    pub email: String,
+    pub name: String,
+    /// `"agent"` or `"admin"`. Admins (and the service token) may provision other agents.
+    pub role: String,
+    pub active: bool,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Contact {
     pub id: i64,
@@ -170,14 +184,27 @@ fn default_outgoing() -> MessageType {
     MessageType::Outgoing
 }
 
-/// Partial update to a conversation (set any subset).
+/// Partial update to a conversation (set any subset). `assignee_id` is a *double* option so the wire
+/// can distinguish three cases: absent = leave as-is; `null` = unassign; a number = assign to that
+/// agent. (A plain `Option` can't tell "unassign" from "not provided".)
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct ConversationPatch {
     pub status: Option<Status>,
     pub priority: Option<Priority>,
-    pub assignee_id: Option<i64>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub assignee_id: Option<Option<i64>>,
     pub labels: Option<Vec<String>>,
+}
+
+/// Deserialize a present-but-maybe-null field into `Some(inner)` (so `null` ⇒ `Some(None)`), while an
+/// absent field stays `None` via `#[serde(default)]`.
+fn double_option<'de, D, T>(de: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(de).map(Some)
 }
 
 /// Filters for the queue listing (contract §6). `channel` scopes the unified cross-product queue to

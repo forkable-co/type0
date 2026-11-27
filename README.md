@@ -51,8 +51,21 @@ TYPE0_CHANNELS='[
 ]'
 ```
 
-Config (env): `TYPE0_BIND_ADDR`, `TYPE0_DATABASE_URL`, `TYPE0_API_TOKEN` (Bearer for the Application
-API; unset = open, dev only), `TYPE0_CHANNELS` (`[{"token","hmac_secret","identity_required","label","product"}]`),
+**Agents sign in** (per-agent auth). Each human has an email + password (hashed with Argon2id); the
+dashboard logs in for a revocable session token. Bootstrap the first admin, then others are created
+in-app (admin or service token) via `POST /api/v1/agents`:
+
+```sh
+TYPE0_SEED_AGENT="admin@example.org:choose-a-password:Alex Admin" cargo run -p type0-server
+```
+
+The `/api/v1` surface accepts either the service `TYPE0_API_TOKEN` (host backends, integrations) or an
+agent session token. Conversations are assigned via `PATCH /conversations/{id}` with `assignee_id`
+(a number to assign, `null` to unassign); the dashboard has **Assign to me** and a **Mine** filter.
+
+Config (env): `TYPE0_BIND_ADDR`, `TYPE0_DATABASE_URL`, `TYPE0_API_TOKEN` (service Bearer for the
+Application API; unset = open, dev only), `TYPE0_SEED_AGENT` (`"email:password:Name"`, first admin),
+`TYPE0_CHANNELS` (`[{"token","hmac_secret","identity_required","label","product"}]`),
 `TYPE0_WEBHOOKS` (`[{"url","secret","events":[...]}]`).
 
 Embed the widget in a host page:

@@ -1,0 +1,192 @@
+//! Per-agent authentication (docs/contract.md §2). The Application API accepts two kinds of caller:
+//!
+//! - **Service** — the deployment's `api_token` (host backends, integrations, bots). Full access.
+//! - **Agent** — a human who logged in (`POST /auth/login`) and holds an opaque **session token**.
+//!
+//! Both arrive as `Authorization: Bearer <token>`; the middleware resolves which. Agents are stored
+//! with Argon2id password hashes; sessions are opaque tokens in the store (revocable via logout).
+
+use crate::{bearer_token, ct_eq, ApiError, ApiResult, AppState};
+use axum::{
+    extract::{Request, State},
+    http::{HeaderMap, StatusCode},
+    middleware::Next,
+    response::{IntoResponse, Response},
+    Extension, Json,
+};
+use serde::Deserialize;
+use serde_json::json;
+use type0_core::Agent;
+
+/// Who is making an authenticated request.
+#[derive(Clone)]
+pub enum Caller {
+    /// Holder of the service `api_token` (operator / integration).
+    Service,
+    /// A logged-in human agent.
+    Agent(Agent),
+}
+
+impl Caller {
+    pub fn agent(&self) -> Option<&Agent> {
+        match self {
+            Caller::Agent(a) => Some(a),
+            Caller::Service => None,
+        }
+    }
+    /// May provision/modify other agents: the service token, or an `admin`-role agent.
+    pub fn is_admin(&self) -> bool {
+        matches!(self, Caller::Service) || self.agent().map(|a| a.role == "admin").unwrap_or(false)
+    }
+}
+
+/// Resolve a presented bearer token to a [`Caller`]. `None` ⇒ unauthenticated.
+///
+/// With no token presented and no `api_token` configured we return `Service` — preserving the
+/// open local-dev mode. Once an `api_token` is set, anonymous access is rejected.
+pub(crate) async fn resolve_caller(st: &AppState, bearer: Option<&str>) -> Option<Caller> {
+    match bearer {
+        Some(tok) => {
+            if let Some(expected) = &st.api_token {
+                if ct_eq(tok, expected) {
+                    return Some(Caller::Service);
+                }
+            }
+            st.store.session_agent(tok).await.ok().map(Caller::Agent)
+        }
+        None => st.api_token.is_none().then_some(Caller::Service),
+    }
+}
+
+/// Middleware for the Application API: resolves the caller and stashes it in request extensions.
+pub(crate) async fn require_auth(
+    State(st): State<AppState>,
+    mut req: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let bearer = bearer_token(req.headers());
+    match resolve_caller(&st, bearer.as_deref()).await {
+        Some(caller) => {
+            req.extensions_mut().insert(caller);
+            Ok(next.run(req).await)
+        }
+        None => Err(StatusCode::UNAUTHORIZED),
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct LoginBody {
+    email: String,
+    password: String,
+}
+
+/// `POST /auth/login` — exchange email + password for a session token. Unknown email and wrong
+/// password return the same 401 (no account enumeration).
+pub(crate) async fn login(
+    State(st): State<AppState>,
+    Json(b): Json<LoginBody>,
+) -> ApiResult<impl IntoResponse> {
+    let (agent, hash) = st
+        .store
+        .agent_auth(&b.email)
+        .await
+        .map_err(|_| ApiError::unauthorized())?;
+    if !type0_auth::verify_password(&b.password, &hash) {
+        return Err(ApiError::unauthorized());
+    }
+    let token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    st.store.create_session(&token, agent.id).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "token": token, "agent": agent })),
+    ))
+}
+
+/// `POST /auth/logout` — revoke the presented session token (service token / missing ⇒ harmless).
+pub(crate) async fn logout(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<impl IntoResponse> {
+    if let Some(tok) = bearer_token(&headers) {
+        st.store.delete_session(&tok).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/v1/me` — the current agent (403 when the caller is the service token, not a person).
+pub(crate) async fn me(Extension(caller): Extension<Caller>) -> ApiResult<Json<Agent>> {
+    match caller {
+        Caller::Agent(a) => Ok(Json(a)),
+        Caller::Service => Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "not_an_agent",
+            "authenticated as service, not an agent",
+        )),
+    }
+}
+
+/// `GET /api/v1/agents` — directory (no password hashes) for assignee names + the assign picker.
+pub(crate) async fn list_agents(State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
+    Ok(Json(st.store.list_agents().await?))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct NewAgentBody {
+    email: String,
+    name: String,
+    password: String,
+    #[serde(default)]
+    role: Option<String>,
+}
+
+/// `POST /api/v1/agents` — provision an agent. Service token or an admin agent only.
+pub(crate) async fn create_agent(
+    State(st): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Json(b): Json<NewAgentBody>,
+) -> ApiResult<impl IntoResponse> {
+    if !caller.is_admin() {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "only an admin or the service token may create agents",
+        ));
+    }
+    let role = b.role.unwrap_or_else(|| "agent".into());
+    if role != "agent" && role != "admin" {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unprocessable",
+            "role must be \"agent\" or \"admin\"",
+        ));
+    }
+    if st
+        .store
+        .list_agents()
+        .await?
+        .iter()
+        .any(|a| a.email == b.email)
+    {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            "an agent with that email already exists",
+        ));
+    }
+    let hash = type0_auth::hash_password(&b.password).map_err(|_| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "server_error",
+            "could not hash password",
+        )
+    })?;
+    let agent = st
+        .store
+        .create_agent(&b.email, &b.name, &hash, &role)
+        .await?;
+    Ok((StatusCode::CREATED, Json(agent)))
+}
