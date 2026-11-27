@@ -51,6 +51,37 @@ pub struct Channel {
     /// When true, `POST /contacts` must carry a valid `identifier` + `identifier_hash`.
     #[serde(default)]
     pub identity_required: bool,
+    /// Human name for this tap (shown in the agent UI). Defaults to the token.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Product this channel belongs to (e.g. "care0", "kotahi") — the tag the unified cross-product
+    /// queue groups and filters by. Defaults to `label`, else the token. One product may own several
+    /// channels (web, mobile, email); conversations are stamped with the channel token they arrived on.
+    #[serde(default)]
+    pub product: Option<String>,
+}
+
+impl Channel {
+    /// Display name for this channel (label, else token).
+    pub fn display_label(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.token)
+    }
+    /// Product grouping key (product, else label, else token).
+    pub fn product_key(&self) -> &str {
+        self.product
+            .as_deref()
+            .or(self.label.as_deref())
+            .unwrap_or(&self.token)
+    }
+}
+
+/// Public, secret-free view of a channel for the agent UI directory (`GET /api/v1/channels`).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ChannelMeta {
+    pub token: String,
+    pub label: String,
+    pub product: String,
+    pub identity_required: bool,
 }
 
 #[derive(Clone)]
@@ -76,6 +107,19 @@ impl AppState {
 
     pub(crate) fn channel_by_token(&self, token: &str) -> Option<&Channel> {
         self.channels.iter().find(|c| c.token == token)
+    }
+
+    /// Secret-free channel directory for the agent UI (powers product tags + the source filter).
+    pub(crate) fn channel_directory(&self) -> Vec<ChannelMeta> {
+        self.channels
+            .iter()
+            .map(|c| ChannelMeta {
+                token: c.token.clone(),
+                label: c.display_label().to_string(),
+                product: c.product_key().to_string(),
+                identity_required: c.identity_required,
+            })
+            .collect()
     }
 
     pub(crate) fn publish(
@@ -147,6 +191,7 @@ pub(crate) type ApiResult<T> = std::result::Result<T, ApiError>;
 pub fn router(state: AppState) -> Router {
     // Application API — Bearer-protected (when a token is configured).
     let api = Router::new()
+        .route("/channels", get(list_channels))
         .route("/contacts", axum::routing::post(create_contact))
         .route("/contacts/{id}", get(get_contact))
         .route(
@@ -244,6 +289,12 @@ struct NewContactBody {
     identifier: Option<String>,
     name: Option<String>,
     email: Option<String>,
+}
+
+/// Channel directory: the products/taps this desk serves, so a unified agent UI can tag each
+/// conversation with its product and offer a per-source filter. Secret-free.
+async fn list_channels(State(st): State<AppState>) -> impl IntoResponse {
+    Json(st.channel_directory())
 }
 
 async fn create_contact(

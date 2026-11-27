@@ -180,7 +180,8 @@ pub struct ConversationPatch {
     pub labels: Option<Vec<String>>,
 }
 
-/// Filters for the queue listing (contract §6).
+/// Filters for the queue listing (contract §6). `channel` scopes the unified cross-product queue to
+/// one product's widget tap (its channel token); omit it for the all-products view.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct ConversationFilter {
@@ -188,4 +189,5 @@ pub struct ConversationFilter {
     pub priority: Option<Priority>,
     pub assignee_id: Option<i64>,
     pub label: Option<String>,
+    pub channel: Option<String>,
 }

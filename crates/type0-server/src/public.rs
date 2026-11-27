@@ -103,10 +103,12 @@ async fn create_conversation(
     Path((token, source_id)): Path<(String, String)>,
 ) -> ApiResult<impl IntoResponse> {
     let cc = resolve(&st, &token, &source_id).await?;
+    // Stamp the conversation with the channel token it arrived on, so the unified cross-product
+    // queue can tag and filter it by product (the channel's `product`).
     let conv = st
         .store
         .create_conversation(NewConversation {
-            channel: "web".into(),
+            channel: token.clone(),
             contact_id: cc.contact_id,
             priority: None,
         })
