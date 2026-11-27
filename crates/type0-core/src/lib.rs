@@ -234,6 +234,10 @@ pub struct Conversation {
     pub team_id: Option<i64>,
     #[serde(default)]
     pub labels: Vec<String>,
+    /// The contact, denormalised onto the conversation for list/detail views (contract §6). Filled by
+    /// the store via a join; `None` only if the contact row is missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact: Option<Contact>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
@@ -313,4 +317,6 @@ pub struct ConversationFilter {
     pub label: Option<String>,
     pub channel: Option<String>,
     pub team_id: Option<i64>,
+    /// Max rows to return. The store clamps this to a sane range (default 200).
+    pub limit: Option<i64>,
 }

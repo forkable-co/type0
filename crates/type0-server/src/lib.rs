@@ -732,8 +732,19 @@ pub(crate) async fn build_conversation_stream(
     st: &AppState,
     id: i64,
     last_event_id: Option<i64>,
+    snapshot: bool,
 ) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
     let rx = st.bus.subscribe();
+    // On (re)connect, lead with the current conversation state so status/priority/assignee/team
+    // changes that happened during a gap are reconciled — message replay only covers messages. Agent
+    // streams only (`snapshot`); the widget doesn't need internal routing state.
+    let mut snapshot_stream = Vec::new();
+    if snapshot {
+        if let Ok(conv) = st.store.get_conversation(id).await {
+            let data = serde_json::to_value(&conv).unwrap_or_default();
+            snapshot_stream.push(Ok(sse_event("conversation.updated", None, &data)));
+        }
+    }
     let backfill: Vec<Message> = match last_event_id {
         Some(leid) => st
             .store
@@ -752,7 +763,12 @@ pub(crate) async fn build_conversation_stream(
             _ => None,
         }
     });
-    Sse::new(backfill_stream.chain(live)).keep_alive(KeepAlive::default())
+    Sse::new(
+        futures::stream::iter(snapshot_stream)
+            .chain(backfill_stream)
+            .chain(live),
+    )
+    .keep_alive(KeepAlive::default())
 }
 
 pub(crate) fn last_event_id(headers: &HeaderMap) -> Option<i64> {
@@ -784,7 +800,7 @@ async fn app_stream(
         return Err(StatusCode::UNAUTHORIZED);
     }
     let leid = last_event_id(&headers);
-    Ok(build_conversation_stream(&st, id, leid).await)
+    Ok(build_conversation_stream(&st, id, leid, true).await)
 }
 
 #[derive(Debug, Clone)]
