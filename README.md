@@ -91,6 +91,13 @@ TYPE0_ROUTING='{
 
 The dashboard shows a team chip per conversation, a team filter, and a per-conversation team selector.
 
+**Email / async intake.** Tickets can arrive by more than the widget. type0 owns no SMTP — a host's
+email provider (SendGrid, Mailgun, Postmark, SES, …) is received by the host's glue, which POSTs a
+normalized message to `POST /api/v1/intake/email` (`{channel, from, subject?, text}`). It becomes an
+`incoming` message — threaded onto the sender's recent open conversation or a new one — and is routed
+and triaged exactly like a widget chat. Agent replies flow back out via a webhook (subscribe with
+`include_outgoing: true`) that the host turns into an email.
+
 **Help center (self-serve deflection).** Staff author **articles** (dashboard → *Help Center* tab, or
 `POST /api/v1/articles`); the embedded widget opens to a searchable help center and offers chat only as
 the fallback, so a published article can answer a question before it becomes a ticket. With routing's

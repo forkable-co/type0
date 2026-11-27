@@ -44,8 +44,16 @@ pub trait Store: Send + Sync + 'static {
         email: Option<String>,
     ) -> Result<Contact>;
     async fn get_contact(&self, id: i64) -> Result<Contact>;
+    /// Most recently created contact with this email (intake find-or-create). `NotFound` if none.
+    async fn get_contact_by_email(&self, email: &str) -> Result<Contact>;
 
     async fn create_conversation(&self, new: NewConversation) -> Result<Conversation>;
+    /// The most recent non-resolved conversation for a contact on a channel (email threading), if any.
+    async fn latest_open_conversation_for_contact(
+        &self,
+        contact_id: i64,
+        channel: &str,
+    ) -> Result<Option<Conversation>>;
     async fn get_conversation(&self, id: i64) -> Result<Conversation>;
     async fn list_conversations(&self, filter: ConversationFilter) -> Result<Vec<Conversation>>;
     async fn update_conversation(&self, id: i64, patch: ConversationPatch) -> Result<Conversation>;
@@ -445,6 +453,38 @@ impl Store for SqliteStore {
             name: row.get("name"),
             email: row.get("email"),
         })
+    }
+
+    async fn get_contact_by_email(&self, email: &str) -> Result<Contact> {
+        let row = sqlx::query(
+            "SELECT id, identifier, name, email FROM contacts WHERE email = ? ORDER BY id DESC LIMIT 1",
+        )
+        .bind(email)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+        Ok(Contact {
+            id: row.get("id"),
+            identifier: row.get("identifier"),
+            name: row.get("name"),
+            email: row.get("email"),
+        })
+    }
+
+    async fn latest_open_conversation_for_contact(
+        &self,
+        contact_id: i64,
+        channel: &str,
+    ) -> Result<Option<Conversation>> {
+        let row = sqlx::query(&format!(
+            "{CONV_SELECT} WHERE conv.contact_id = ? AND conv.channel = ? AND conv.status != 'resolved'
+             ORDER BY conv.last_activity_at DESC LIMIT 1"
+        ))
+        .bind(contact_id)
+        .bind(channel)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(conv_from_row).transpose()
     }
 
     async fn create_conversation(&self, new: NewConversation) -> Result<Conversation> {
@@ -1248,6 +1288,38 @@ impl Store for PgStore {
             name: row.get("name"),
             email: row.get("email"),
         })
+    }
+
+    async fn get_contact_by_email(&self, email: &str) -> Result<Contact> {
+        let row = sqlx::query(
+            "SELECT id, identifier, name, email FROM contacts WHERE email = $1 ORDER BY id DESC LIMIT 1",
+        )
+        .bind(email)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+        Ok(Contact {
+            id: row.get("id"),
+            identifier: row.get("identifier"),
+            name: row.get("name"),
+            email: row.get("email"),
+        })
+    }
+
+    async fn latest_open_conversation_for_contact(
+        &self,
+        contact_id: i64,
+        channel: &str,
+    ) -> Result<Option<Conversation>> {
+        let row = sqlx::query(&format!(
+            "{CONV_SELECT} WHERE conv.contact_id = $1 AND conv.channel = $2 AND conv.status != 'resolved'
+             ORDER BY conv.last_activity_at DESC LIMIT 1"
+        ))
+        .bind(contact_id)
+        .bind(channel)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(pg_conv_from_row).transpose()
     }
 
     async fn create_conversation(&self, new: NewConversation) -> Result<Conversation> {
@@ -2455,5 +2527,51 @@ mod tests {
             s.get_channel("pg-ch").await,
             Err(StoreError::NotFound)
         ));
+
+        // ---- email intake helpers (Postgres dialect) ----
+        let ec = s
+            .create_contact(Some("e".into()), Some("Em".into()), Some("em@x.org".into()))
+            .await
+            .unwrap();
+        assert_eq!(s.get_contact_by_email("em@x.org").await.unwrap().id, ec.id);
+        assert!(matches!(
+            s.get_contact_by_email("missing@x.org").await,
+            Err(StoreError::NotFound)
+        ));
+        assert!(s
+            .latest_open_conversation_for_contact(ec.id, "ch_email")
+            .await
+            .unwrap()
+            .is_none());
+        let econv = s
+            .create_conversation(NewConversation {
+                channel: "ch_email".into(),
+                contact_id: ec.id,
+                priority: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            s.latest_open_conversation_for_contact(ec.id, "ch_email")
+                .await
+                .unwrap()
+                .map(|c| c.id),
+            Some(econv.id)
+        );
+        // Resolved conversations are not threaded onto.
+        s.update_conversation(
+            econv.id,
+            ConversationPatch {
+                status: Some(Status::Resolved),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(s
+            .latest_open_conversation_for_contact(ec.id, "ch_email")
+            .await
+            .unwrap()
+            .is_none());
     }
 }
