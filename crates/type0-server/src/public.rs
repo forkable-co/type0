@@ -203,6 +203,8 @@ async fn create_message(
     );
     // Triage on the incoming text (P1 keywords, team routing, auto-assign). No-op once triaged.
     crate::routing::apply(&st, cid, Some(&text)).await;
+    // Suggest matching help articles (once, while still bot-owned). Loop-safe: the note is `activity`.
+    crate::routing::maybe_suggest_articles(&st, cid, &text).await;
     Ok((StatusCode::CREATED, Json(msg)))
 }
 
