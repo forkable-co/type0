@@ -214,7 +214,10 @@ PATCH /conversations/1           { "status": "open", "assignee_id": null }      
 
 ## 8. Outbound webhooks (type0 → host)
 
-A subscription = `{ url, secret, events[] }`, per channel or global.
+A subscription = `{ url, secret, events[], include_outgoing? }`, per channel or global. By default
+`message.created` is delivered **only for `incoming`** messages (triage loop-safety); an outbound
+integration (e.g. an email sender, §14) sets `include_outgoing: true` to also receive `outgoing`
+agent replies.
 
 **Events:** `conversation.created`, `conversation.updated`, `conversation.status_changed`,
 `message.created`, `message.updated`.
@@ -356,3 +359,28 @@ GET /api/public/v1/help/articles/{slug}                           → article   
 Search is a case-insensitive substring over title + body (SQLite `LIKE` / Postgres `ILIKE`). The
 embedded widget opens to this help center and offers chat as the fallback (`run({ help: false })`
 opens straight to chat). Full-text ranking and per-product/locale scoping are future work.
+
+## 14. Intake channels (email / async)
+
+Tickets can arrive by more than the widget. type0 stays **provider-agnostic**: it owns no SMTP/IMAP.
+A host's email provider (SendGrid Inbound Parse, Mailgun, Postmark, SES→SNS, …) is received by the
+host's glue, which POSTs a **normalized** message to the intake API with the service token.
+
+```
+POST /api/v1/intake/email        (Bearer service token / admin)
+{ "channel": "ch_support", "from": "jane@clinic.org", "from_name": "Jane",
+  "subject": "Wrong invoice", "text": "My invoice is wrong…" }
+→ 201 { "conversation_id", "message_id", "contact_id", "new_conversation" }
+```
+
+- The sender becomes a **contact** (found-or-created by email).
+- The message threads onto the contact's **most recent non-resolved conversation on that channel**,
+  or starts a new one (recency threading; the subject is kept as the opening line). Header-based
+  threading (`Message-ID` / `In-Reply-To`) is a future refinement.
+- The message is `incoming` and runs the **same routing + triage** as the widget (team / P1 /
+  article suggestions).
+
+**Outbound (agent reply → email)** flows back through webhooks (§8): a host email-sender subscribes
+with `include_outgoing: true`, receives the agent's `outgoing` message, fetches the conversation for
+the recipient (`conversation.contact.email`), and sends. type0 does not send mail itself; native SMTP
+is a possible future module.

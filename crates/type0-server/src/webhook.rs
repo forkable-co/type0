@@ -17,6 +17,23 @@ pub struct WebhookSubscription {
     /// Event names to deliver; empty = all. A triage hook subscribes to `message.created`.
     #[serde(default)]
     pub events: HashSet<String>,
+    /// By default `message.created` is delivered only for `incoming` messages (triage loop-safety).
+    /// An outbound integration (e.g. email send) sets this to also receive `outgoing`/`activity`.
+    #[serde(default)]
+    pub include_outgoing: bool,
+}
+
+/// Whether a subscription should receive this event. Applies the `events` allowlist, and the
+/// triage loop-safety rule: a non-`incoming` `message.created` is delivered only to subscriptions
+/// that opted in with `include_outgoing`.
+fn should_deliver(sub: &WebhookSubscription, event: &str, message_type: Option<&str>) -> bool {
+    if !sub.events.is_empty() && !sub.events.contains(event) {
+        return false;
+    }
+    if event == "message.created" && message_type != Some("incoming") && !sub.include_outgoing {
+        return false;
+    }
+    true
 }
 
 /// Parse a `TYPE0_WEBHOOKS` JSON array; invalid or empty yields no subscriptions.
@@ -45,14 +62,9 @@ pub fn spawn_dispatcher(mut rx: broadcast::Receiver<StreamEvent>, subs: Vec<Webh
         loop {
             match rx.recv().await {
                 Ok(ev) => {
-                    // Loop-safe triage: only forward incoming messages for message.created.
-                    if ev.event == "message.created"
-                        && ev.data.get("type").and_then(|v| v.as_str()) != Some("incoming")
-                    {
-                        continue;
-                    }
+                    let msg_type = ev.data.get("type").and_then(|v| v.as_str());
                     for sub in &subs {
-                        if !sub.events.is_empty() && !sub.events.contains(ev.event) {
+                        if !should_deliver(sub, ev.event, msg_type) {
                             continue;
                         }
                         let payload = serde_json::json!({
@@ -114,4 +126,55 @@ async fn deliver(client: reqwest::Client, sub: WebhookSubscription, payload: ser
         }
     }
     tracing::warn!("webhook {} dropped after retries", sub.url);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sub(events: &[&str], include_outgoing: bool) -> WebhookSubscription {
+        WebhookSubscription {
+            url: "http://h".into(),
+            secret: "s".into(),
+            events: events.iter().map(|s| s.to_string()).collect(),
+            include_outgoing,
+        }
+    }
+
+    #[test]
+    fn delivery_rules() {
+        // Triage hook (default): incoming delivered, outgoing/activity suppressed (loop-safety).
+        let triage = sub(&["message.created"], false);
+        assert!(should_deliver(&triage, "message.created", Some("incoming")));
+        assert!(!should_deliver(
+            &triage,
+            "message.created",
+            Some("outgoing")
+        ));
+        assert!(!should_deliver(
+            &triage,
+            "message.created",
+            Some("activity")
+        ));
+
+        // Outbound integration (e.g. email send): also receives outgoing.
+        let outbound = sub(&["message.created"], true);
+        assert!(should_deliver(
+            &outbound,
+            "message.created",
+            Some("outgoing")
+        ));
+        assert!(should_deliver(
+            &outbound,
+            "message.created",
+            Some("incoming")
+        ));
+
+        // events allowlist still filters.
+        assert!(!should_deliver(&triage, "conversation.updated", None));
+        let all = sub(&[], false);
+        assert!(should_deliver(&all, "conversation.updated", None));
+        // even with no allowlist, a non-incoming message needs the opt-in.
+        assert!(!should_deliver(&all, "message.created", Some("outgoing")));
+    }
 }

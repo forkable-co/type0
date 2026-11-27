@@ -24,6 +24,7 @@ use type0_core::*;
 use type0_store::{Store, StoreError};
 
 mod auth;
+mod intake;
 mod public;
 mod routing;
 mod webhook;
@@ -189,6 +190,7 @@ pub fn router(state: AppState) -> Router {
     // configured; open in local dev).
     let api = Router::new()
         .route("/me", get(auth::me))
+        .route("/intake/email", axum::routing::post(intake::email))
         .route("/agents", get(auth::list_agents).post(auth::create_agent))
         .route("/articles", get(list_articles).post(create_article))
         .route(
@@ -600,7 +602,7 @@ async fn remove_team_member(
 }
 
 /// Gate a mutation to an admin agent or the service token.
-fn require_admin(caller: &Caller) -> ApiResult<()> {
+pub(crate) fn require_admin(caller: &Caller) -> ApiResult<()> {
     if caller.is_admin() {
         Ok(())
     } else {
@@ -1779,6 +1781,110 @@ mod tests {
         );
         assert_eq!(
             public_contact("ch_new").await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn email_intake_creates_and_threads() {
+        let store = type0_store::SqliteStore::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let mut state = AppState::new(Arc::new(store));
+        state.api_token = Some("svc".into());
+        state.set_channels(vec![Channel {
+            token: "ch_email".into(),
+            hmac_secret: String::new(),
+            identity_required: false,
+            label: Some("Support inbox".into()),
+            product: Some("care0".into()),
+        }]);
+        let app = router(state);
+
+        let intake = |body: &str| {
+            app.clone().oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/intake/email")
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer svc")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+        };
+        let convs = || {
+            app.clone().oneshot(
+                Request::builder()
+                    .uri("/api/v1/conversations")
+                    .header("authorization", "Bearer svc")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+
+        // First email from Jane → new conversation.
+        let r = intake(r#"{"channel":"ch_email","from":"jane@x.org","from_name":"Jane","subject":"Locked out","text":"I cannot log in"}"#)
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::CREATED);
+        let first = json_body(r).await;
+        assert_eq!(first["new_conversation"], true);
+        let cid = first["conversation_id"].as_i64().unwrap();
+
+        // Second email from Jane → threads onto the same conversation.
+        let r = intake(r#"{"channel":"ch_email","from":"jane@x.org","text":"still stuck"}"#)
+            .await
+            .unwrap();
+        let second = json_body(r).await;
+        assert_eq!(second["new_conversation"], false);
+        assert_eq!(second["conversation_id"].as_i64().unwrap(), cid);
+
+        // A different sender → a separate conversation.
+        let r = intake(r#"{"channel":"ch_email","from":"sam@y.org","text":"different issue"}"#)
+            .await
+            .unwrap();
+        assert_eq!(json_body(r).await["new_conversation"], true);
+
+        // Two conversations total; Jane's carries her email + both messages.
+        let list = json_body(convs().await.unwrap()).await;
+        let rows = list.as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        let jane = rows.iter().find(|c| c["id"].as_i64() == Some(cid)).unwrap();
+        assert_eq!(jane["channel"], "ch_email");
+        assert_eq!(jane["contact"]["email"], "jane@x.org");
+
+        let msgs = json_body(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/v1/conversations/{cid}/messages"))
+                        .header("authorization", "Bearer svc")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        let incoming = msgs
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["type"] == "incoming")
+            .count();
+        assert_eq!(incoming, 2, "both of Jane's emails on one thread");
+        // Subject preserved on the opening message.
+        assert!(msgs.as_array().unwrap()[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Locked out"));
+
+        // Unknown channel → 404.
+        assert_eq!(
+            intake(r#"{"channel":"nope","from":"a@b","text":"hi"}"#)
+                .await
+                .unwrap()
+                .status(),
             StatusCode::NOT_FOUND
         );
     }
