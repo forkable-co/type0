@@ -91,6 +91,14 @@ pub trait Store: Send + Sync + 'static {
     /// number removed.
     async fn delete_expired_sessions(&self, now: i64) -> Result<u64>;
 
+    // ---- channels (runtime-managed widget taps) ----
+    /// Insert a channel. Fails if the token already exists.
+    async fn create_channel(&self, channel: &Channel) -> Result<Channel>;
+    async fn get_channel(&self, token: &str) -> Result<Channel>;
+    async fn list_channels(&self) -> Result<Vec<Channel>>;
+    async fn update_channel(&self, token: &str, patch: ChannelPatch) -> Result<Channel>;
+    async fn delete_channel(&self, token: &str) -> Result<()>;
+
     // ---- help center ----
     async fn create_article(
         &self,
@@ -224,10 +232,32 @@ impl SqliteStore {
 /// Ordered SQLite migrations. **Append only; never edit an applied one.** Migration 1 is the full
 /// baseline (idempotent `IF NOT EXISTS`), so existing databases adopt it cleanly; later schema
 /// changes land as new numbered entries (e.g. `(2, "ALTER TABLE …")`).
-const SQLITE_MIGRATIONS: &[(i64, &str)] = &[(1, SCHEMA)];
+const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
+    (1, SCHEMA),
+    (
+        2,
+        r#"CREATE TABLE IF NOT EXISTS channels (
+             token TEXT PRIMARY KEY,
+             hmac_secret TEXT NOT NULL DEFAULT '',
+             identity_required INTEGER NOT NULL DEFAULT 0,
+             label TEXT, product TEXT,
+             created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+           );"#,
+    ),
+];
 
 /// Ordered Postgres migrations (see [`SQLITE_MIGRATIONS`]).
-const PG_MIGRATIONS: &[(i64, &str)] = &[(1, SCHEMA_PG)];
+const PG_MIGRATIONS: &[(i64, &str)] = &[
+    (1, SCHEMA_PG),
+    (
+        2,
+        r#"CREATE TABLE IF NOT EXISTS channels (
+             token TEXT PRIMARY KEY, hmac_secret TEXT NOT NULL DEFAULT '',
+             identity_required BIGINT NOT NULL DEFAULT 0, label TEXT, product TEXT,
+             created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL
+           );"#,
+    ),
+];
 
 async fn migrate_sqlite(pool: &SqlitePool) -> Result<()> {
     sqlx::query(
@@ -306,6 +336,16 @@ fn conv_from_row(r: &sqlx::sqlite::SqliteRow) -> Result<Conversation> {
         created_at: ts(r.get("created_at"))?,
         last_activity_at: ts(r.get("last_activity_at"))?,
     })
+}
+
+fn channel_from_row(r: &sqlx::sqlite::SqliteRow) -> Channel {
+    Channel {
+        token: r.get("token"),
+        hmac_secret: r.get("hmac_secret"),
+        identity_required: r.get::<i64, _>("identity_required") != 0,
+        label: r.get("label"),
+        product: r.get("product"),
+    }
 }
 
 fn article_from_row(r: &sqlx::sqlite::SqliteRow) -> Result<Article> {
@@ -678,6 +718,91 @@ impl Store for SqliteStore {
         Ok(r.rows_affected())
     }
 
+    async fn create_channel(&self, channel: &Channel) -> Result<Channel> {
+        let n = now();
+        sqlx::query(
+            "INSERT INTO channels (token, hmac_secret, identity_required, label, product, created_at, updated_at)
+             VALUES (?,?,?,?,?,?,?)",
+        )
+        .bind(&channel.token)
+        .bind(&channel.hmac_secret)
+        .bind(channel.identity_required as i64)
+        .bind(&channel.label)
+        .bind(&channel.product)
+        .bind(n)
+        .bind(n)
+        .execute(&self.pool)
+        .await?;
+        self.get_channel(&channel.token).await
+    }
+
+    async fn get_channel(&self, token: &str) -> Result<Channel> {
+        let row = sqlx::query("SELECT * FROM channels WHERE token = ?")
+            .bind(token)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        Ok(channel_from_row(&row))
+    }
+
+    async fn list_channels(&self) -> Result<Vec<Channel>> {
+        let rows = sqlx::query("SELECT * FROM channels ORDER BY token ASC")
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.iter().map(channel_from_row).collect())
+    }
+
+    async fn update_channel(&self, token: &str, patch: ChannelPatch) -> Result<Channel> {
+        self.get_channel(token).await?;
+        if let Some(s) = patch.hmac_secret {
+            sqlx::query("UPDATE channels SET hmac_secret = ? WHERE token = ?")
+                .bind(s)
+                .bind(token)
+                .execute(&self.pool)
+                .await?;
+        }
+        if let Some(b) = patch.identity_required {
+            sqlx::query("UPDATE channels SET identity_required = ? WHERE token = ?")
+                .bind(b as i64)
+                .bind(token)
+                .execute(&self.pool)
+                .await?;
+        }
+        if let Some(l) = patch.label {
+            let v = if l.is_empty() { None } else { Some(l) };
+            sqlx::query("UPDATE channels SET label = ? WHERE token = ?")
+                .bind(v)
+                .bind(token)
+                .execute(&self.pool)
+                .await?;
+        }
+        if let Some(p) = patch.product {
+            let v = if p.is_empty() { None } else { Some(p) };
+            sqlx::query("UPDATE channels SET product = ? WHERE token = ?")
+                .bind(v)
+                .bind(token)
+                .execute(&self.pool)
+                .await?;
+        }
+        sqlx::query("UPDATE channels SET updated_at = ? WHERE token = ?")
+            .bind(now())
+            .bind(token)
+            .execute(&self.pool)
+            .await?;
+        self.get_channel(token).await
+    }
+
+    async fn delete_channel(&self, token: &str) -> Result<()> {
+        let r = sqlx::query("DELETE FROM channels WHERE token = ?")
+            .bind(token)
+            .execute(&self.pool)
+            .await?;
+        if r.rows_affected() == 0 {
+            return Err(StoreError::NotFound);
+        }
+        Ok(())
+    }
+
     async fn create_article(
         &self,
         slug: &str,
@@ -994,6 +1119,16 @@ fn pg_conv_from_row(r: &PgRow) -> Result<Conversation> {
         created_at: ts(r.get("created_at"))?,
         last_activity_at: ts(r.get("last_activity_at"))?,
     })
+}
+
+fn pg_channel_from_row(r: &PgRow) -> Channel {
+    Channel {
+        token: r.get("token"),
+        hmac_secret: r.get("hmac_secret"),
+        identity_required: r.get::<i64, _>("identity_required") != 0,
+        label: r.get("label"),
+        product: r.get("product"),
+    }
 }
 
 fn pg_article_from_row(r: &PgRow) -> Result<Article> {
@@ -1351,6 +1486,91 @@ impl Store for PgStore {
             .execute(&self.pool)
             .await?;
         Ok(r.rows_affected())
+    }
+
+    async fn create_channel(&self, channel: &Channel) -> Result<Channel> {
+        let n = now();
+        sqlx::query(
+            "INSERT INTO channels (token, hmac_secret, identity_required, label, product, created_at, updated_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7)",
+        )
+        .bind(&channel.token)
+        .bind(&channel.hmac_secret)
+        .bind(channel.identity_required as i64)
+        .bind(&channel.label)
+        .bind(&channel.product)
+        .bind(n)
+        .bind(n)
+        .execute(&self.pool)
+        .await?;
+        self.get_channel(&channel.token).await
+    }
+
+    async fn get_channel(&self, token: &str) -> Result<Channel> {
+        let row = sqlx::query("SELECT * FROM channels WHERE token = $1")
+            .bind(token)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        Ok(pg_channel_from_row(&row))
+    }
+
+    async fn list_channels(&self) -> Result<Vec<Channel>> {
+        let rows = sqlx::query("SELECT * FROM channels ORDER BY token ASC")
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.iter().map(pg_channel_from_row).collect())
+    }
+
+    async fn update_channel(&self, token: &str, patch: ChannelPatch) -> Result<Channel> {
+        self.get_channel(token).await?;
+        if let Some(s) = patch.hmac_secret {
+            sqlx::query("UPDATE channels SET hmac_secret = $1 WHERE token = $2")
+                .bind(s)
+                .bind(token)
+                .execute(&self.pool)
+                .await?;
+        }
+        if let Some(b) = patch.identity_required {
+            sqlx::query("UPDATE channels SET identity_required = $1 WHERE token = $2")
+                .bind(b as i64)
+                .bind(token)
+                .execute(&self.pool)
+                .await?;
+        }
+        if let Some(l) = patch.label {
+            let v = if l.is_empty() { None } else { Some(l) };
+            sqlx::query("UPDATE channels SET label = $1 WHERE token = $2")
+                .bind(v)
+                .bind(token)
+                .execute(&self.pool)
+                .await?;
+        }
+        if let Some(p) = patch.product {
+            let v = if p.is_empty() { None } else { Some(p) };
+            sqlx::query("UPDATE channels SET product = $1 WHERE token = $2")
+                .bind(v)
+                .bind(token)
+                .execute(&self.pool)
+                .await?;
+        }
+        sqlx::query("UPDATE channels SET updated_at = $1 WHERE token = $2")
+            .bind(now())
+            .bind(token)
+            .execute(&self.pool)
+            .await?;
+        self.get_channel(token).await
+    }
+
+    async fn delete_channel(&self, token: &str) -> Result<()> {
+        let r = sqlx::query("DELETE FROM channels WHERE token = $1")
+            .bind(token)
+            .execute(&self.pool)
+            .await?;
+        if r.rows_affected() == 0 {
+            return Err(StoreError::NotFound);
+        }
+        Ok(())
     }
 
     async fn create_article(
@@ -1834,6 +2054,74 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn channel_crud() {
+        let s = SqliteStore::connect("sqlite::memory:").await.unwrap();
+        let c = s
+            .create_channel(&Channel {
+                token: "ch1".into(),
+                hmac_secret: "sek".into(),
+                identity_required: true,
+                label: Some("Web".into()),
+                product: Some("app".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(c.token, "ch1");
+        assert!(c.identity_required);
+        assert_eq!(s.list_channels().await.unwrap().len(), 1);
+        // Duplicate token rejected.
+        assert!(s
+            .create_channel(&Channel {
+                token: "ch1".into(),
+                hmac_secret: String::new(),
+                identity_required: false,
+                label: None,
+                product: None,
+            })
+            .await
+            .is_err());
+
+        // Update: flip identity, clear label (empty ⇒ NULL), change product.
+        let u = s
+            .update_channel(
+                "ch1",
+                ChannelPatch {
+                    identity_required: Some(false),
+                    label: Some(String::new()),
+                    product: Some("app2".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!u.identity_required);
+        assert!(u.label.is_none());
+        assert_eq!(u.product.as_deref(), Some("app2"));
+        // Rotate the secret.
+        let u2 = s
+            .update_channel(
+                "ch1",
+                ChannelPatch {
+                    hmac_secret: Some("new-secret".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(u2.hmac_secret, "new-secret");
+
+        s.delete_channel("ch1").await.unwrap();
+        assert!(matches!(
+            s.get_channel("ch1").await,
+            Err(StoreError::NotFound)
+        ));
+        assert!(matches!(
+            s.delete_channel("nope").await,
+            Err(StoreError::NotFound)
+        ));
+    }
+
+    #[tokio::test]
     async fn migrations_apply_once_and_are_idempotent() {
         // A file-backed DB so a reconnect sees prior migration state.
         let uniq = std::time::SystemTime::now()
@@ -1849,7 +2137,7 @@ mod tests {
                 .fetch_all(&s1.pool)
                 .await
                 .unwrap();
-        assert_eq!(versions, vec![1], "baseline migration recorded");
+        assert_eq!(versions, vec![1, 2], "all migrations recorded");
 
         // Reconnecting re-runs the migrator: no error, no duplicate application.
         let s2 = SqliteStore::connect(&url).await.unwrap();
@@ -1857,7 +2145,7 @@ mod tests {
             .fetch_all(&s2.pool)
             .await
             .unwrap();
-        assert_eq!(again, vec![1], "migrations are idempotent");
+        assert_eq!(again, vec![1, 2], "migrations are idempotent");
         // Schema is actually usable after migration.
         s2.create_contact(None, None, None).await.unwrap();
 
@@ -1876,7 +2164,7 @@ mod tests {
         let s = PgStore::connect(&url).await.unwrap();
         let pool = PgPool::connect(&url).await.unwrap();
         sqlx::raw_sql(
-            "TRUNCATE messages, conversations, contacts, contact_channels, agents, sessions, teams, team_members, articles RESTART IDENTITY",
+            "TRUNCATE messages, conversations, contacts, contact_channels, agents, sessions, teams, team_members, articles, channels RESTART IDENTITY",
         )
         .execute(&pool)
         .await
@@ -2065,5 +2353,33 @@ mod tests {
             .unwrap()
             .is_empty());
         s.delete_article(art.id).await.unwrap();
+
+        // ---- channels (Postgres dialect) ----
+        s.create_channel(&Channel {
+            token: "pg-ch".into(),
+            hmac_secret: "x".into(),
+            identity_required: true,
+            label: Some("Web".into()),
+            product: Some("app".into()),
+        })
+        .await
+        .unwrap();
+        assert_eq!(s.list_channels().await.unwrap().len(), 1);
+        let u = s
+            .update_channel(
+                "pg-ch",
+                ChannelPatch {
+                    identity_required: Some(false),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!u.identity_required);
+        s.delete_channel("pg-ch").await.unwrap();
+        assert!(matches!(
+            s.get_channel("pg-ch").await,
+            Err(StoreError::NotFound)
+        ));
     }
 }

@@ -58,7 +58,12 @@ button:disabled { opacity: 0.4; cursor: not-allowed; filter: none; }
 #kb-items { list-style: none; margin: 0; padding: 0; overflow-y: auto; }
 #kb-items li { padding: 10px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
 #kb-items li:hover, #kb-items li.sel { background: #1c2230; }
-#kb-editor { flex: 1; display: flex; flex-direction: column; min-height: 0; padding: 14px; gap: 10px; overflow-y: auto; }
+#view-channels { flex: 1; display: flex; min-height: 0; }
+#ch-list { width: 340px; border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+#ch-items { list-style: none; margin: 0; padding: 0; overflow-y: auto; }
+#ch-items li { padding: 10px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
+#ch-items li:hover, #ch-items li.sel { background: #1c2230; }
+#kb-editor, #ch-editor { flex: 1; display: flex; flex-direction: column; min-height: 0; padding: 14px; gap: 10px; overflow-y: auto; }
 .kb-row { display: flex; gap: 8px; }
 .kb-row input { flex: 1; }
 .kb-pub { display: flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }

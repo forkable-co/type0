@@ -112,6 +112,51 @@ pub struct Agent {
     pub created_at: OffsetDateTime,
 }
 
+/// A widget channel (a product's embed tap). `token` is public (ships in the page); `hmac_secret`
+/// validates host-vouched identities. Seeded from config, then managed at runtime (contract §2–§3).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Channel {
+    pub token: String,
+    #[serde(default)]
+    pub hmac_secret: String,
+    /// When true, `POST /contacts` must carry a valid `identifier` + `identifier_hash`.
+    #[serde(default)]
+    pub identity_required: bool,
+    /// Human name for this tap (shown in the agent UI). Defaults to the token.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Product this channel belongs to (e.g. "care0", "kotahi") — the tag the unified cross-product
+    /// queue groups and filters by. One product may own several channels (web, mobile, email);
+    /// conversations are stamped with the channel token they arrived on.
+    #[serde(default)]
+    pub product: Option<String>,
+}
+
+impl Channel {
+    /// Display name for this channel (label, else token).
+    pub fn display_label(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.token)
+    }
+    /// Product grouping key (product, else label, else token).
+    pub fn product_key(&self) -> &str {
+        self.product
+            .as_deref()
+            .or(self.label.as_deref())
+            .unwrap_or(&self.token)
+    }
+}
+
+/// Partial update to a channel (`token` is immutable — it's embedded in host pages). Empty `label`
+/// or `product` clears it.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ChannelPatch {
+    pub hmac_secret: Option<String>,
+    pub identity_required: Option<bool>,
+    pub label: Option<String>,
+    pub product: Option<String>,
+}
+
 /// A help-center article (self-serve deflection). `slug` is the stable public URL key; `published`
 /// gates whether end-users see it. `body` is Markdown/plain text.
 #[derive(Debug, Clone, Serialize, Deserialize)]
