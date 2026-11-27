@@ -254,6 +254,9 @@ impl Store for SqliteStore {
         if filter.label.is_some() {
             sql.push_str(" AND labels LIKE ?");
         }
+        if filter.channel.is_some() {
+            sql.push_str(" AND channel = ?");
+        }
         sql.push_str(" ORDER BY last_activity_at DESC");
 
         let mut q = sqlx::query(&sql);
@@ -268,6 +271,9 @@ impl Store for SqliteStore {
         }
         if let Some(l) = filter.label {
             q = q.bind(format!("%\"{l}\"%"));
+        }
+        if let Some(c) = filter.channel {
+            q = q.bind(c);
         }
         let rows = q.fetch_all(&self.pool).await?;
         rows.iter().map(conv_from_row).collect()
@@ -550,12 +556,14 @@ impl Store for PgStore {
                AND ($2::text IS NULL OR priority = $2)
                AND ($3::bigint IS NULL OR assignee_id = $3)
                AND ($4::text IS NULL OR labels LIKE $4)
+               AND ($5::text IS NULL OR channel = $5)
              ORDER BY last_activity_at DESC",
         )
         .bind(filter.status.map(|s| s.as_str().to_string()))
         .bind(filter.priority.map(|p| p.as_str().to_string()))
         .bind(filter.assignee_id)
         .bind(filter.label.map(|l| format!("%\"{l}\"%")))
+        .bind(filter.channel)
         .fetch_all(&self.pool)
         .await?;
         rows.iter().map(pg_conv_from_row).collect()

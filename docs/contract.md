@@ -124,15 +124,24 @@ Base: `/api/v1`. `Authorization: Bearer <api_token>`. Multi-tenant deployments s
 
 | Method | Path | Purpose |
 |---|---|---|
+| `GET` | `/channels` | **channel directory** — `[{token,label,product,identity_required}]`, secret-free; powers product tags + the source filter in a unified agent UI |
 | `POST` | `/contacts` | create/upsert a contact |
 | `GET` | `/contacts/{id}` | fetch |
 | `POST` | `/conversations` | open a conversation (`contact_id` or `source_id`, `channel`) |
 | `GET` | `/conversations/{id}` | fetch (incl. messages) |
-| `GET` | `/conversations?status=&priority=&assignee_id=&label=&page=` | **the queue** — filter/list |
+| `GET` | `/conversations?status=&priority=&assignee_id=&label=&channel=&page=` | **the queue** — filter/list; `channel=<token>` scopes to one tap |
 | `PATCH` | `/conversations/{id}` | set `status` / `priority` / `assignee_id` / `labels` |
 | `POST` | `/conversations/{id}/messages` | post `outgoing` (agent/bot) or `private` note |
 | `GET` | `/conversations/{id}/messages?since=<id>&limit=<n>` | history / reconnect backfill (cursor by message id) |
 | `GET` | `/agents` · `/teams` · `/labels` | directory |
+
+**Unified cross-product queue.** One type0 desk can serve several products (care0, kotahi, …). Each
+product embeds the widget with its own **channel** `token`; a channel declares a human `label` and a
+`product` grouping key (config). Every conversation is **stamped with the channel token it arrived
+on** (`conversation.channel`), so the queue is one list across all products with a per-conversation
+product tag. Agents filter by one tap server-side (`?channel=`); grouping several taps under one
+product (e.g. care0 web + care0 mobile) is resolved from `/channels` on the client. A channel never
+exposes its `hmac_secret` through `/channels`.
 
 **Reply + handoff (what a triage bot does)**
 ```

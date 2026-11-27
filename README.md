@@ -39,8 +39,20 @@ cargo run -p type0-server      # serves on :4000, SQLite file type0.db
 Agent dashboard: open `http://localhost:4000/app` (queue → conversation → reply, live over SSE).
 Postgres instead of SQLite: `TYPE0_DATABASE_URL=postgres://user:pass@host/db`.
 
+**One desk, many products.** A single type0 instance serves several products at once (care0, kotahi,
+…) — each embeds the widget with its own channel token, every conversation is stamped with the channel
+it arrived on, and the dashboard shows **one unified queue with a product tag per conversation** plus a
+product filter. Give each channel a `label` and `product`:
+
+```jsonc
+TYPE0_CHANNELS='[
+  {"token":"ch_care0","product":"care0","label":"care0 web","hmac_secret":"…","identity_required":true},
+  {"token":"ch_kotahi","product":"kotahi","label":"kotahi web","hmac_secret":"…"}
+]'
+```
+
 Config (env): `TYPE0_BIND_ADDR`, `TYPE0_DATABASE_URL`, `TYPE0_API_TOKEN` (Bearer for the Application
-API; unset = open, dev only), `TYPE0_CHANNELS` (`[{"token","hmac_secret","identity_required"}]`),
+API; unset = open, dev only), `TYPE0_CHANNELS` (`[{"token","hmac_secret","identity_required","label","product"}]`),
 `TYPE0_WEBHOOKS` (`[{"url","secret","events":[...]}]`).
 
 Embed the widget in a host page:
