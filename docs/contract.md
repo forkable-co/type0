@@ -418,8 +418,18 @@ desk snapshot. Breakdown counts (`by_*`, `open`, message totals) are over **all*
 Times are exact, from the `conversation.first_response_at` (stamped on the first agent reply) and
 `resolved_at` (stamped on resolve, cleared on reopen) timestamps.
 
-**SLA.** With `TYPE0_SLA = { "response_mins": 60, "resolution_mins": 480 }`, the metrics add
-`sla_response_breached` (open conversations older than the response target with **no** reply yet) and
-`sla_resolution_breached` (open conversations older than the resolution target). Per-priority targets
-and medians (vs. means), and a true deflection rate (help-center searches vs. conversations), are
-future refinements.
+**SLA.** With `TYPE0_SLA = { "response_mins": 60, "resolution_mins": 480, "check_secs": 60 }`, the
+metrics add `sla_response_breached` (open conversations older than the response target with **no**
+reply yet) and `sla_resolution_breached` (open conversations older than the resolution target).
+
+A background **breach monitor** (every `check_secs`, default 60) also fires an **`sla.breached`** event
+— once per conversation per kind — delivered over SSE and to webhooks (§8):
+
+```json
+{ "event": "sla.breached",
+  "data": { "conversation_id": 7, "kind": "response", "conversation": { … } } }
+```
+
+A subscription receives it by listing `sla.breached` in `events` (or an empty `events` = all). Breaches
+are de-duplicated server-side, so a conversation is alerted at most once per kind (even across restarts).
+Per-priority targets, medians (vs. means), and a true deflection rate are future refinements.
