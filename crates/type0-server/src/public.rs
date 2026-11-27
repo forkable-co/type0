@@ -1,0 +1,181 @@
+//! Public client API — the widget ↔ type0 surface (docs/contract.md §5). No Bearer; a channel is
+//! addressed by its public `token`, and host-vouched identity is checked with the channel's HMAC
+//! secret. Contact sessions are keyed by an opaque `source_id`; the SSE stream is gated by
+//! `stream_token`.
+
+use crate::{ApiError, ApiResult, AppState};
+use axum::{
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{
+        sse::{Event, Sse},
+        IntoResponse,
+    },
+    routing::{get, post},
+    Json, Router,
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::convert::Infallible;
+use type0_core::{ContactChannel, MessageType, NewConversation, NewMessage};
+
+pub(crate) fn router() -> Router<AppState> {
+    let base = "/api/public/v1/channels/{token}/contacts";
+    Router::new()
+        .route(base, post(create_contact))
+        .route(
+            &format!("{base}/{{source_id}}/conversations"),
+            post(create_conversation),
+        )
+        .route(
+            &format!("{base}/{{source_id}}/conversations/{{cid}}/messages"),
+            post(create_message),
+        )
+        .route(
+            &format!("{base}/{{source_id}}/conversations/{{cid}}/stream"),
+            get(stream),
+        )
+}
+
+/// Resolve `source_id` to its session and confirm it belongs to this channel.
+async fn resolve(st: &AppState, token: &str, source_id: &str) -> ApiResult<ContactChannel> {
+    if st.channel_by_token(token).is_none() {
+        return Err(ApiError::not_found("channel"));
+    }
+    let cc = st.store.get_contact_channel(source_id).await?;
+    if cc.channel_token != token {
+        return Err(ApiError::not_found("session"));
+    }
+    Ok(cc)
+}
+
+#[derive(Deserialize)]
+struct PublicNewContact {
+    identifier: Option<String>,
+    name: Option<String>,
+    email: Option<String>,
+    identifier_hash: Option<String>,
+}
+
+async fn create_contact(
+    State(st): State<AppState>,
+    Path(token): Path<String>,
+    Json(b): Json<PublicNewContact>,
+) -> ApiResult<impl IntoResponse> {
+    let ch = st
+        .channel_by_token(&token)
+        .ok_or_else(|| ApiError::not_found("channel"))?
+        .clone();
+
+    if ch.identity_required {
+        let ok = match (&b.identifier, &b.identifier_hash) {
+            (Some(idf), Some(hash)) => type0_auth::verify_identifier(&ch.hmac_secret, idf, hash),
+            _ => false,
+        };
+        if !ok {
+            return Err(ApiError::unauthorized());
+        }
+    }
+
+    let contact = st
+        .store
+        .create_contact(b.identifier, b.name, b.email)
+        .await?;
+    let source_id = uuid::Uuid::new_v4().to_string();
+    let stream_token = uuid::Uuid::new_v4().to_string();
+    let cc = st
+        .store
+        .create_contact_channel(&source_id, &stream_token, contact.id, &token)
+        .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "source_id": cc.source_id,
+            "stream_token": cc.stream_token,
+            "contact": contact,
+        })),
+    ))
+}
+
+async fn create_conversation(
+    State(st): State<AppState>,
+    Path((token, source_id)): Path<(String, String)>,
+) -> ApiResult<impl IntoResponse> {
+    let cc = resolve(&st, &token, &source_id).await?;
+    let conv = st
+        .store
+        .create_conversation(NewConversation {
+            channel: "web".into(),
+            contact_id: cc.contact_id,
+            priority: None,
+        })
+        .await?;
+    st.publish(
+        conv.id,
+        "conversation.created",
+        None,
+        serde_json::to_value(&conv).unwrap_or_default(),
+    );
+    Ok((StatusCode::CREATED, Json(json!({ "id": conv.id }))))
+}
+
+#[derive(Deserialize)]
+struct PublicNewMessage {
+    content: String,
+}
+
+async fn create_message(
+    State(st): State<AppState>,
+    Path((token, source_id, cid)): Path<(String, String, i64)>,
+    Json(b): Json<PublicNewMessage>,
+) -> ApiResult<impl IntoResponse> {
+    let cc = resolve(&st, &token, &source_id).await?;
+    let conv = st.store.get_conversation(cid).await?;
+    if conv.contact_id != cc.contact_id {
+        return Err(ApiError::not_found("conversation"));
+    }
+    let msg = st
+        .store
+        .create_message(
+            cid,
+            NewMessage {
+                content: b.content,
+                message_type: MessageType::Incoming,
+                private: false,
+            },
+        )
+        .await?;
+    st.publish(
+        cid,
+        "message.created",
+        Some(msg.id),
+        serde_json::to_value(&msg).unwrap_or_default(),
+    );
+    Ok((StatusCode::CREATED, Json(msg)))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct StreamQuery {
+    stream_token: Option<String>,
+}
+
+async fn stream(
+    State(st): State<AppState>,
+    Path((token, source_id, cid)): Path<(String, String, i64)>,
+    Query(q): Query<StreamQuery>,
+    headers: HeaderMap,
+) -> ApiResult<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>> {
+    let cc = resolve(&st, &token, &source_id).await?;
+    // EventSource can't set headers, so the stream token comes as a query param.
+    if q.stream_token.as_deref() != Some(cc.stream_token.as_str()) {
+        return Err(ApiError::unauthorized());
+    }
+    let conv = st.store.get_conversation(cid).await?;
+    if conv.contact_id != cc.contact_id {
+        return Err(ApiError::not_found("conversation"));
+    }
+    let leid = crate::last_event_id(&headers);
+    Ok(crate::build_conversation_stream(&st, cid, leid).await)
+}

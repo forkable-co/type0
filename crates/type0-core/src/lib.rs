@@ -107,6 +107,16 @@ pub struct Contact {
     pub email: Option<String>,
 }
 
+/// A contact's session on a channel (contract §5). `source_id` identifies the contact-on-channel to
+/// the public API; `stream_token` authorizes its SSE stream. Both are opaque secrets held client-side.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContactChannel {
+    pub source_id: String,
+    pub stream_token: String,
+    pub contact_id: i64,
+    pub channel_token: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Conversation {
     pub id: i64,

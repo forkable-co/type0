@@ -30,6 +30,27 @@ one database** — Raspberry-Pi-deployable, offline-first, no lock-in.
 - **AI triage:** optional, bring-your-own provider (OpenAI-compatible / Anthropic / local / off).
 - **Real-time:** transport TBD (SSE vs websockets — see `docs/design.md`).
 
+## Run (dev)
+
+```sh
+cargo run -p type0-server      # serves on :4000, SQLite file type0.db
+```
+
+Config (env): `TYPE0_BIND_ADDR`, `TYPE0_DATABASE_URL`, `TYPE0_API_TOKEN` (Bearer for the Application
+API; unset = open, dev only), `TYPE0_CHANNELS` (`[{"token","hmac_secret","identity_required"}]`),
+`TYPE0_WEBHOOKS` (`[{"url","secret","events":[...]}]`).
+
+Embed the widget in a host page:
+
+```html
+<script src="https://help.example.org/widget/v1/sdk.js"></script>
+<script>
+  window.type0.run({ channelToken: "ch_web", baseUrl: "https://help.example.org" });
+  // after the host authenticates the user (identifier_hash computed server-side):
+  window.type0.setUser("user-123", { name: "Jane", identifier_hash: "<hmac>" });
+</script>
+```
+
 ## Docs
 
 - [`docs/design.md`](docs/design.md) — full design: contract, seams, architecture, roadmap, open

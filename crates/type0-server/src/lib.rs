@@ -23,6 +23,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use type0_core::*;
 use type0_store::{Store, StoreError};
 
+mod public;
 mod webhook;
 pub use webhook::WebhookSubscription;
 
@@ -40,12 +41,26 @@ pub struct StreamEvent {
     pub data: serde_json::Value,
 }
 
+/// A widget channel (contract §2–§3). `token` is public (ships in the page); `hmac_secret` validates
+/// host-vouched identities. Config-driven for now (`TYPE0_CHANNELS`); a CRUD surface lands later.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct Channel {
+    pub token: String,
+    #[serde(default)]
+    pub hmac_secret: String,
+    /// When true, `POST /contacts` must carry a valid `identifier` + `identifier_hash`.
+    #[serde(default)]
+    pub identity_required: bool,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub store: Arc<dyn Store>,
     pub bus: broadcast::Sender<StreamEvent>,
     /// Bearer token required on the Application API; `None` disables auth (local dev).
     pub api_token: Option<String>,
+    /// Widget channels, keyed by public token.
+    pub channels: Vec<Channel>,
 }
 
 impl AppState {
@@ -55,10 +70,15 @@ impl AppState {
             store,
             bus,
             api_token: None,
+            channels: Vec::new(),
         }
     }
 
-    fn publish(
+    pub(crate) fn channel_by_token(&self, token: &str) -> Option<&Channel> {
+        self.channels.iter().find(|c| c.token == token)
+    }
+
+    pub(crate) fn publish(
         &self,
         conversation_id: i64,
         event: &'static str,
@@ -75,30 +95,54 @@ impl AppState {
     }
 }
 
-/// Map store errors onto the contract's error model (docs/contract.md §10).
-struct ApiError(StoreError);
+/// The contract's error model (docs/contract.md §10): a status + machine code + message.
+pub(crate) struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+}
+
+impl ApiError {
+    pub(crate) fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        ApiError {
+            status,
+            code,
+            message: message.into(),
+        }
+    }
+    pub(crate) fn unauthorized() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "authentication failed",
+        )
+    }
+    pub(crate) fn not_found(what: &'static str) -> Self {
+        Self::new(StatusCode::NOT_FOUND, "not_found", what)
+    }
+}
 
 impl From<StoreError> for ApiError {
     fn from(e: StoreError) -> Self {
-        ApiError(e)
+        let (status, code) = match &e {
+            StoreError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
+            StoreError::Data(_) => (StatusCode::UNPROCESSABLE_ENTITY, "unprocessable"),
+            StoreError::Db(_) => (StatusCode::INTERNAL_SERVER_ERROR, "server_error"),
+        };
+        ApiError::new(status, code, e.to_string())
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let (status, code) = match &self.0 {
-            StoreError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
-            StoreError::Data(_) => (StatusCode::UNPROCESSABLE_ENTITY, "unprocessable"),
-            StoreError::Db(_) => (StatusCode::INTERNAL_SERVER_ERROR, "server_error"),
-        };
         let body = Json(serde_json::json!({
-            "error": { "code": code, "message": self.0.to_string() }
+            "error": { "code": self.code, "message": self.message }
         }));
-        (status, body).into_response()
+        (self.status, body).into_response()
     }
 }
 
-type ApiResult<T> = std::result::Result<T, ApiError>;
+pub(crate) type ApiResult<T> = std::result::Result<T, ApiError>;
 
 pub fn router(state: AppState) -> Router {
     // Application API — Bearer-protected (when a token is configured).
@@ -122,12 +166,22 @@ pub fn router(state: AppState) -> Router {
 
     Router::new()
         .route("/health", get(health))
+        .route("/widget/v1/sdk.js", get(serve_sdk))
         .nest("/api/v1", api)
+        .merge(public::router())
         .with_state(state)
 }
 
 async fn health() -> &'static str {
     "ok"
+}
+
+/// Serve the embeddable widget SDK (contract §4).
+async fn serve_sdk() -> impl IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "application/javascript")],
+        include_str!("../assets/sdk.js"),
+    )
 }
 
 /// Constant-time string compare (avoids leaking the token via timing).
@@ -271,7 +325,7 @@ async fn create_message(
     Ok((StatusCode::CREATED, Json(msg)))
 }
 
-fn sse_event(name: &str, id: Option<i64>, data: &serde_json::Value) -> Event {
+pub(crate) fn sse_event(name: &str, id: Option<i64>, data: &serde_json::Value) -> Event {
     let mut e = Event::default().event(name);
     if let Some(i) = id {
         e = e.id(i.to_string());
@@ -285,20 +339,14 @@ fn sse_event(name: &str, id: Option<i64>, data: &serde_json::Value) -> Event {
 /// persisted messages from the DB** before going live, so no event is lost in the gap. (Clients also
 /// dedupe by `id`, since a message can appear in both the backfill and the live buffer.) A fresh
 /// connection with no `Last-Event-ID` is expected to have loaded history via `GET …/messages` first.
-async fn stream(
-    State(st): State<AppState>,
-    Path(id): Path<i64>,
-    headers: HeaderMap,
+/// Shared SSE builder for a conversation — used by both the Application API and the public (widget)
+/// stream. Subscribes before backfilling so nothing is lost (at-least-once; clients dedupe by id).
+pub(crate) async fn build_conversation_stream(
+    st: &AppState,
+    id: i64,
+    last_event_id: Option<i64>,
 ) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
-    // Subscribe FIRST so nothing published after this instant is lost; the backfill query then
-    // covers everything up to now (any overlap is deduped client-side by id).
     let rx = st.bus.subscribe();
-
-    let last_event_id = headers
-        .get("last-event-id")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<i64>().ok());
-
     let backfill: Vec<Message> = match last_event_id {
         Some(leid) => st
             .store
@@ -311,15 +359,29 @@ async fn stream(
         let data = serde_json::to_value(&m).unwrap_or_default();
         Ok(sse_event("message.created", Some(m.id), &data))
     }));
-
     let live = BroadcastStream::new(rx).filter_map(move |ev| async move {
         match ev {
             Ok(ev) if ev.conversation_id == id => Some(Ok(sse_event(ev.event, ev.id, &ev.data))),
             _ => None,
         }
     });
-
     Sse::new(backfill_stream.chain(live)).keep_alive(KeepAlive::default())
+}
+
+pub(crate) fn last_event_id(headers: &HeaderMap) -> Option<i64> {
+    headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<i64>().ok())
+}
+
+async fn stream(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
+    let leid = last_event_id(&headers);
+    build_conversation_stream(&st, id, leid).await
 }
 
 #[derive(Debug, Clone)]
@@ -330,6 +392,8 @@ pub struct Config {
     pub api_token: Option<String>,
     /// Outbound webhook subscriptions (incl. the triage hook). From `TYPE0_WEBHOOKS` JSON.
     pub webhooks: Vec<WebhookSubscription>,
+    /// Widget channels. From `TYPE0_CHANNELS` JSON.
+    pub channels: Vec<Channel>,
 }
 
 impl Config {
@@ -344,6 +408,10 @@ impl Config {
             webhooks: std::env::var("TYPE0_WEBHOOKS")
                 .map(|j| webhook::parse_subscriptions(&j))
                 .unwrap_or_default(),
+            channels: std::env::var("TYPE0_CHANNELS")
+                .ok()
+                .and_then(|j| serde_json::from_str(&j).ok())
+                .unwrap_or_default(),
         }
     }
 }
@@ -353,6 +421,7 @@ pub async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     let store = type0_store::SqliteStore::connect(&cfg.database_url).await?;
     let mut state = AppState::new(Arc::new(store));
     state.api_token = cfg.api_token.clone();
+    state.channels = cfg.channels.clone();
     if state.api_token.is_none() {
         tracing::warn!("TYPE0_API_TOKEN unset — Application API is unauthenticated (dev mode)");
     }
