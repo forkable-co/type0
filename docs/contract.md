@@ -355,11 +355,18 @@ the cheapest ticket is the one a published article answers. An article is
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/articles?q=&category=&include_drafts=` | list/search (drafts only with `include_drafts=true`) |
-| `POST` | `/articles` | create (`{title, body?, slug?, category?, published?}`); slug auto-derived from title, `409` on duplicate |
+| `GET` | `/articles?...&visibility=` | …also filter by `visibility` (`public`/`internal`) |
+| `POST` | `/articles` | create (`{title, body?, slug?, category?, published?, visibility?}`); slug auto-derived from title, `409` on duplicate |
 | `GET`/`PATCH` | `/articles/{id}` | fetch / edit (any subset; empty `category` clears) |
 | `DELETE` | `/articles/{id}` | delete (admin only) |
 
-**Public API** (no auth — only **published** articles are ever returned; a draft is `404`):
+**Visibility.** Each article is `public` (default — served to end-users in the widget) or `internal`
+(agent-only knowledge, e.g. an auto-generated code/design wiki). Internal articles are searchable by
+agents through the Application API but are **never** returned by the public API or suggested to
+end-users by triage.
+
+**Public API** (no auth — only **published, public** articles are ever returned; a draft or internal
+article is `404`):
 
 ```
 GET /api/public/v1/help/articles?q=<text>&category=<c>&limit=<n>   → [ article … ]   # published only

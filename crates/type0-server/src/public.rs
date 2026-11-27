@@ -65,11 +65,12 @@ async fn public_list_articles(
         category: h.category,
         q: h.q,
         limit: h.limit,
+        visibility: Some("public".into()),
     };
     Ok(Json(st.store.list_articles(filter).await?))
 }
 
-/// Public fetch of one article by slug — a draft (unpublished) is treated as not found.
+/// Public fetch of one article by slug — a draft or internal article is treated as not found.
 async fn public_get_article(
     State(st): State<AppState>,
     Path(slug): Path<String>,
@@ -79,7 +80,7 @@ async fn public_get_article(
         .get_article_by_slug(&slug)
         .await
         .map_err(|_| ApiError::not_found("article"))?;
-    if !a.published {
+    if !a.published || a.visibility != "public" {
         return Err(ApiError::not_found("article"));
     }
     Ok(Json(a))

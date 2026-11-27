@@ -331,9 +331,10 @@
       (r.data || []).forEach(function (a) {
         var li = document.createElement("li");
         if (a.id === kbCur) li.className = "sel";
+        var vis = a.visibility === "internal" ? ' <span class="chip csat">internal</span>' : "";
         li.innerHTML = '<div class="row-top"><span>' + esc(a.title) + '</span>' +
           '<span class="chip ' + (a.published ? "open" : "snoozed") + '">' + (a.published ? "live" : "draft") + "</span></div>" +
-          '<div class="row-sub">' + esc(a.slug) + (a.category ? " · " + esc(a.category) : "") + "</div>";
+          '<div class="row-sub">' + esc(a.slug) + (a.category ? " · " + esc(a.category) : "") + vis + "</div>";
         li.onclick = function () { openArticle(a.id); };
         ul.appendChild(li);
       });
@@ -344,6 +345,7 @@
     $("kb-title").value = a.title || "";
     $("kb-slug").value = a.slug || "";
     $("kb-category").value = a.category || "";
+    $("kb-visibility").value = a.visibility || "public";
     $("kb-published").checked = !!a.published;
     $("kb-body").value = a.body || "";
     $("kb-delete").hidden = !a.id;
@@ -365,6 +367,7 @@
       slug: $("kb-slug").value.trim(),
       category: $("kb-category").value.trim(),
       published: $("kb-published").checked,
+      visibility: $("kb-visibility").value,
       body: $("kb-body").value,
     };
     if (!body.title) { $("kb-status").textContent = "title required"; return; }

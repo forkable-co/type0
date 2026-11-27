@@ -256,6 +256,7 @@ pub async fn maybe_suggest_articles(st: &AppState, conversation_id: i64, text: &
                 published_only: true,
                 q: Some(term.clone()),
                 limit: Some(20),
+                visibility: Some("public".into()),
                 ..Default::default()
             })
             .await

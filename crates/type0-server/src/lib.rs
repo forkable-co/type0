@@ -468,6 +468,9 @@ struct ArticleFilterQuery {
     /// Admins can list drafts too; default is published-only.
     #[serde(default)]
     include_drafts: bool,
+    /// Restrict to one visibility (`public`/`internal`); omit for both.
+    #[serde(default)]
+    visibility: Option<String>,
 }
 
 async fn list_articles(
@@ -479,8 +482,14 @@ async fn list_articles(
         category: f.category,
         q: f.q,
         limit: f.limit,
+        visibility: f.visibility,
     };
     Ok(Json(st.store.list_articles(filter).await?))
+}
+
+/// Validate an article visibility value.
+fn valid_visibility(v: &str) -> bool {
+    v == "public" || v == "internal"
 }
 
 async fn get_article(
@@ -501,6 +510,8 @@ struct NewArticleBody {
     category: Option<String>,
     #[serde(default)]
     published: bool,
+    #[serde(default)]
+    visibility: Option<String>,
 }
 
 async fn create_article(
@@ -512,6 +523,14 @@ async fn create_article(
             StatusCode::UNPROCESSABLE_ENTITY,
             "unprocessable",
             "title is required",
+        ));
+    }
+    let visibility = b.visibility.unwrap_or_else(|| "public".into());
+    if !valid_visibility(&visibility) {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unprocessable",
+            "visibility must be \"public\" or \"internal\"",
         ));
     }
     let mut slug = b
@@ -539,6 +558,20 @@ async fn create_article(
             b.published,
         )
         .await?;
+    // create_article defaults visibility to "public"; apply an explicit internal choice.
+    if visibility != "public" {
+        let updated = st
+            .store
+            .update_article(
+                article.id,
+                type0_core::ArticlePatch {
+                    visibility: Some(visibility),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        return Ok((StatusCode::CREATED, Json(updated)));
+    }
     Ok((StatusCode::CREATED, Json(article)))
 }
 
@@ -547,6 +580,15 @@ async fn patch_article(
     Path(id): Path<i64>,
     Json(mut patch): Json<type0_core::ArticlePatch>,
 ) -> ApiResult<impl IntoResponse> {
+    if let Some(v) = &patch.visibility {
+        if !valid_visibility(v) {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "unprocessable",
+                "visibility must be \"public\" or \"internal\"",
+            ));
+        }
+    }
     if let Some(s) = patch.slug.take() {
         let slug = slugify(&s);
         // A slug change must stay unique (allow keeping the article's own slug).
@@ -1623,6 +1665,95 @@ mod tests {
 
         let token = login_token(&app).await;
         assert_eq!(me_status(&app, &token).await, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn article_visibility_gates_public() {
+        let store = type0_store::SqliteStore::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let mut state = AppState::new(Arc::new(store));
+        state.api_token = Some("svc".into());
+        let app = router(state);
+
+        let svc_post = |uri: &str, body: &str| {
+            Request::builder()
+                .method("POST")
+                .uri(uri.to_string())
+                .header("content-type", "application/json")
+                .header("authorization", "Bearer svc")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        let public_get = |uri: &str| {
+            app.clone().oneshot(
+                Request::builder()
+                    .uri(uri.to_string())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        let admin_get = |uri: &str| {
+            app.clone().oneshot(
+                Request::builder()
+                    .uri(uri.to_string())
+                    .header("authorization", "Bearer svc")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+
+        // An internal, published article.
+        let res = app
+            .clone()
+            .oneshot(svc_post(
+                "/api/v1/articles",
+                r#"{"title":"How routing works","body":"internals","published":true,"visibility":"internal"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+        assert_eq!(json_body(res).await["visibility"], "internal");
+
+        // Invisible to the public API (list + by-slug).
+        let res = public_get("/api/public/v1/help/articles").await.unwrap();
+        assert_eq!(json_body(res).await.as_array().unwrap().len(), 0);
+        assert_eq!(
+            public_get("/api/public/v1/help/articles/how-routing-works")
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        // Visible to agents (admin list, filtered to internal).
+        let res = admin_get("/api/v1/articles?visibility=internal")
+            .await
+            .unwrap();
+        assert_eq!(json_body(res).await.as_array().unwrap().len(), 1);
+
+        // A public published article shows up publicly.
+        app.clone()
+            .oneshot(svc_post(
+                "/api/v1/articles",
+                r#"{"title":"Reset password","body":"forgot link","published":true}"#,
+            ))
+            .await
+            .unwrap();
+        let res = public_get("/api/public/v1/help/articles").await.unwrap();
+        assert_eq!(json_body(res).await.as_array().unwrap().len(), 1);
+
+        // Invalid visibility rejected.
+        assert_eq!(
+            app.clone()
+                .oneshot(svc_post(
+                    "/api/v1/articles",
+                    r#"{"title":"x","visibility":"secret"}"#
+                ))
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
     }
 
     #[tokio::test]
