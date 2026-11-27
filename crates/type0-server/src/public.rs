@@ -229,5 +229,5 @@ async fn stream(
         return Err(ApiError::not_found("conversation"));
     }
     let leid = crate::last_event_id(&headers);
-    Ok(crate::build_conversation_stream(&st, cid, leid).await)
+    Ok(crate::build_conversation_stream(&st, cid, leid, false).await)
 }

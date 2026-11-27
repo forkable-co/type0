@@ -317,6 +317,15 @@ fn now() -> i64 {
     OffsetDateTime::now_utc().unix_timestamp()
 }
 
+/// Conversation SELECT with the contact joined in (aliased so names don't clash). Shared verbatim by
+/// SQLite and Postgres — only the WHERE/LIMIT placeholders differ per backend.
+const CONV_SELECT: &str = "SELECT conv.*, ct.name AS contact_name, ct.identifier AS contact_identifier, ct.email AS contact_email FROM conversations conv LEFT JOIN contacts ct ON ct.id = conv.contact_id";
+
+/// Clamp a requested row limit into a sane range.
+fn clamp_limit(limit: Option<i64>) -> i64 {
+    limit.unwrap_or(200).clamp(1, 1000)
+}
+
 fn conv_from_row(r: &sqlx::sqlite::SqliteRow) -> Result<Conversation> {
     let status = Status::parse(r.get::<String, _>("status").as_str())
         .ok_or_else(|| StoreError::Data("bad status".into()))?;
@@ -333,6 +342,12 @@ fn conv_from_row(r: &sqlx::sqlite::SqliteRow) -> Result<Conversation> {
         assignee_id: r.get("assignee_id"),
         team_id: r.get("team_id"),
         labels,
+        contact: Some(Contact {
+            id: r.get("contact_id"),
+            identifier: r.get("contact_identifier"),
+            name: r.get("contact_name"),
+            email: r.get("contact_email"),
+        }),
         created_at: ts(r.get("created_at"))?,
         last_activity_at: ts(r.get("last_activity_at"))?,
     })
@@ -452,7 +467,7 @@ impl Store for SqliteStore {
     }
 
     async fn get_conversation(&self, id: i64) -> Result<Conversation> {
-        let row = sqlx::query("SELECT * FROM conversations WHERE id = ?")
+        let row = sqlx::query(&format!("{CONV_SELECT} WHERE conv.id = ?"))
             .bind(id)
             .fetch_optional(&self.pool)
             .await?
@@ -462,7 +477,7 @@ impl Store for SqliteStore {
 
     async fn list_conversations(&self, filter: ConversationFilter) -> Result<Vec<Conversation>> {
         // Simple, index-friendly filtering; label match is a substring on the JSON array text.
-        let mut sql = String::from("SELECT * FROM conversations WHERE 1=1");
+        let mut sql = format!("{CONV_SELECT} WHERE 1=1");
         if filter.status.is_some() {
             sql.push_str(" AND status = ?");
         }
@@ -481,7 +496,7 @@ impl Store for SqliteStore {
         if filter.team_id.is_some() {
             sql.push_str(" AND team_id = ?");
         }
-        sql.push_str(" ORDER BY last_activity_at DESC");
+        sql.push_str(" ORDER BY last_activity_at DESC LIMIT ?");
 
         let mut q = sqlx::query(&sql);
         if let Some(s) = filter.status {
@@ -502,6 +517,7 @@ impl Store for SqliteStore {
         if let Some(t) = filter.team_id {
             q = q.bind(t);
         }
+        q = q.bind(clamp_limit(filter.limit));
         let rows = q.fetch_all(&self.pool).await?;
         rows.iter().map(conv_from_row).collect()
     }
@@ -1116,6 +1132,12 @@ fn pg_conv_from_row(r: &PgRow) -> Result<Conversation> {
         assignee_id: r.get("assignee_id"),
         team_id: r.get("team_id"),
         labels,
+        contact: Some(Contact {
+            id: r.get("contact_id"),
+            identifier: r.get("contact_identifier"),
+            name: r.get("contact_name"),
+            email: r.get("contact_email"),
+        }),
         created_at: ts(r.get("created_at"))?,
         last_activity_at: ts(r.get("last_activity_at"))?,
     })
@@ -1247,7 +1269,7 @@ impl Store for PgStore {
     }
 
     async fn get_conversation(&self, id: i64) -> Result<Conversation> {
-        let row = sqlx::query("SELECT * FROM conversations WHERE id = $1")
+        let row = sqlx::query(&format!("{CONV_SELECT} WHERE conv.id = $1"))
             .bind(id)
             .fetch_optional(&self.pool)
             .await?
@@ -1256,22 +1278,23 @@ impl Store for PgStore {
     }
 
     async fn list_conversations(&self, filter: ConversationFilter) -> Result<Vec<Conversation>> {
-        let rows = sqlx::query(
-            "SELECT * FROM conversations
+        let rows = sqlx::query(&format!(
+            "{CONV_SELECT}
              WHERE ($1::text IS NULL OR status = $1)
                AND ($2::text IS NULL OR priority = $2)
                AND ($3::bigint IS NULL OR assignee_id = $3)
                AND ($4::text IS NULL OR labels LIKE $4)
                AND ($5::text IS NULL OR channel = $5)
                AND ($6::bigint IS NULL OR team_id = $6)
-             ORDER BY last_activity_at DESC",
-        )
+             ORDER BY last_activity_at DESC LIMIT $7"
+        ))
         .bind(filter.status.map(|s| s.as_str().to_string()))
         .bind(filter.priority.map(|p| p.as_str().to_string()))
         .bind(filter.assignee_id)
         .bind(filter.label.map(|l| format!("%\"{l}\"%")))
         .bind(filter.channel)
         .bind(filter.team_id)
+        .bind(clamp_limit(filter.limit))
         .fetch_all(&self.pool)
         .await?;
         rows.iter().map(pg_conv_from_row).collect()
@@ -2054,6 +2077,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn list_includes_contact_and_respects_limit() {
+        let s = SqliteStore::connect("sqlite::memory:").await.unwrap();
+        let c = s
+            .create_contact(Some("nurse.jane".into()), Some("Jane".into()), None)
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            s.create_conversation(NewConversation {
+                channel: "web".into(),
+                contact_id: c.id,
+                priority: None,
+            })
+            .await
+            .unwrap();
+        }
+        let all = s
+            .list_conversations(ConversationFilter::default())
+            .await
+            .unwrap();
+        assert_eq!(all.len(), 3);
+        // Contact is joined onto both list and detail views.
+        assert_eq!(
+            all[0].contact.as_ref().and_then(|x| x.name.as_deref()),
+            Some("Jane")
+        );
+        let one = s.get_conversation(all[0].id).await.unwrap();
+        assert_eq!(
+            one.contact.as_ref().and_then(|x| x.identifier.as_deref()),
+            Some("nurse.jane")
+        );
+        // Limit is honoured.
+        let limited = s
+            .list_conversations(ConversationFilter {
+                limit: Some(2),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(limited.len(), 2);
+    }
+
+    #[tokio::test]
     async fn channel_crud() {
         let s = SqliteStore::connect("sqlite::memory:").await.unwrap();
         let c = s
@@ -2183,6 +2248,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(conv.status, Status::Pending);
+        // Contact is joined onto the conversation (Postgres dialect).
+        assert_eq!(
+            s.get_conversation(conv.id)
+                .await
+                .unwrap()
+                .contact
+                .and_then(|x| x.name),
+            Some("Jane".into())
+        );
 
         for i in 0..3 {
             s.create_message(

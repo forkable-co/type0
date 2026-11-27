@@ -137,6 +137,9 @@ data: {"id":12,"type":"outgoing","content":"Here's how…","created_at":"…"}
    stream.
 3. The stream is subscribed *before* the backfill query runs, so an event can appear in both; **clients
    MUST dedupe by `id`.** Delivery is therefore at-least-once with id-based idempotency.
+4. The **agent** stream additionally leads with a `conversation.updated` carrying the current
+   conversation state, so status / priority / assignee / team changes that happened during the gap are
+   reconciled on reconnect (message replay only covers messages). The widget stream omits this.
 
 **Ordering** is by the monotonic `id` within a conversation. **Presence/typing** are a *separate*
 concern (a client→server side-channel), out of scope for this transport and deferred — do not infer
@@ -160,7 +163,7 @@ Base: `/api/v1`. `Authorization: Bearer <api_token>`. Multi-tenant deployments s
 | `GET` | `/contacts/{id}` | fetch |
 | `POST` | `/conversations` | open a conversation (`contact_id` or `source_id`, `channel`) |
 | `GET` | `/conversations/{id}` | fetch (incl. messages) |
-| `GET` | `/conversations?status=&priority=&assignee_id=&label=&channel=&team_id=&page=` | **the queue** — filter/list; `channel=<token>` scopes to one tap, `team_id=<id>` to one team |
+| `GET` | `/conversations?status=&priority=&assignee_id=&label=&channel=&team_id=&limit=` | **the queue** — filter/list (each conversation carries its joined `contact`); `channel=<token>` scopes to one tap, `team_id=<id>` to one team; `limit` is clamped to 1–1000 (default 200) |
 | `PATCH` | `/conversations/{id}` | set `status` / `priority` / `assignee_id` / `team_id` / `labels`. `assignee_id` and `team_id` are tri-state: **absent** = leave; `null` = **clear**; a number = **set** (self-assign with your own id; route to a team) |
 | `POST` | `/conversations/{id}/messages` | post `outgoing` (agent/bot) or `private` note |
 | `GET` | `/conversations/{id}/messages?since=<id>&limit=<n>` | history / reconnect backfill (cursor by message id) |
