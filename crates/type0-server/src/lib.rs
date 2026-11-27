@@ -25,10 +25,12 @@ use type0_store::{Store, StoreError};
 
 mod auth;
 mod intake;
+mod mailer;
 mod public;
 mod routing;
 mod webhook;
 pub use auth::Caller;
+pub use mailer::SmtpConfig;
 pub use routing::RoutingConfig;
 pub use webhook::WebhookSubscription;
 
@@ -55,6 +57,7 @@ pub struct ChannelMeta {
     pub token: String,
     pub label: String,
     pub product: String,
+    pub kind: String,
     pub identity_required: bool,
 }
 
@@ -71,6 +74,8 @@ pub struct AppState {
     pub routing: RoutingConfig,
     /// Agent session lifetime in seconds (sliding — extended on each authenticated use).
     pub session_ttl_secs: i64,
+    /// SMTP sender for outbound email on email-kind channels; `None` disables native email send.
+    pub mailer: Option<Arc<mailer::Mailer>>,
 }
 
 /// Default agent session lifetime: 7 days.
@@ -86,6 +91,7 @@ impl AppState {
             channels: Arc::new(std::sync::RwLock::new(Vec::new())),
             routing: RoutingConfig::default(),
             session_ttl_secs: DEFAULT_SESSION_TTL_SECS,
+            mailer: None,
         }
     }
 
@@ -114,6 +120,7 @@ impl AppState {
                 token: c.token.clone(),
                 label: c.display_label().to_string(),
                 product: c.product_key().to_string(),
+                kind: c.kind.clone(),
                 identity_required: c.identity_required,
             })
             .collect()
@@ -326,6 +333,7 @@ fn channel_meta(c: &Channel) -> ChannelMeta {
         token: c.token.clone(),
         label: c.display_label().to_string(),
         product: c.product_key().to_string(),
+        kind: c.kind.clone(),
         identity_required: c.identity_required,
     }
 }
@@ -341,6 +349,8 @@ struct NewChannelBody {
     label: Option<String>,
     #[serde(default)]
     product: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 /// Create a widget channel at runtime (admin/service). Takes effect immediately — no restart.
@@ -365,9 +375,21 @@ async fn create_channel(
             "a channel with that token already exists",
         ));
     }
+    let kind = b
+        .kind
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "web".into());
+    if kind != "web" && kind != "email" {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unprocessable",
+            "kind must be \"web\" or \"email\"",
+        ));
+    }
     let channel = Channel {
         token,
         hmac_secret: b.hmac_secret,
+        kind,
         identity_required: b.identity_required,
         label: b.label.filter(|s| !s.is_empty()),
         product: b.product.filter(|s| !s.is_empty()),
@@ -730,6 +752,8 @@ async fn create_message(
         Some(msg.id),
         serde_json::to_value(&msg).unwrap(),
     );
+    // Agent reply on an email-kind channel → send it as a real email (if SMTP configured).
+    mailer::maybe_email_reply(&st, id, &msg).await;
     Ok((StatusCode::CREATED, Json(msg)))
 }
 
@@ -838,6 +862,8 @@ pub struct Config {
     pub routing: RoutingConfig,
     /// Agent session lifetime in seconds. From `TYPE0_SESSION_TTL_SECS` (default 7 days).
     pub session_ttl_secs: i64,
+    /// Optional SMTP sender for outbound email. From `TYPE0_SMTP` JSON.
+    pub smtp: Option<SmtpConfig>,
     /// Optional first-admin bootstrap, `"email:password:Name"` (`TYPE0_SEED_AGENT`). Created as an
     /// `admin` on boot if that email has no agent yet; otherwise ignored.
     pub seed_agent: Option<(String, String, String)>,
@@ -895,6 +921,8 @@ struct FileConfig {
     routing: RoutingConfig,
     #[serde(default)]
     webhooks: Vec<WebhookSubscription>,
+    #[serde(default)]
+    smtp: Option<SmtpConfig>,
 }
 
 impl Default for FileConfig {
@@ -908,6 +936,7 @@ impl Default for FileConfig {
             channels: Vec::new(),
             routing: RoutingConfig::default(),
             webhooks: Vec::new(),
+            smtp: None,
         }
     }
 }
@@ -958,6 +987,13 @@ impl Config {
             Ok(j) => webhook::parse_subscriptions(&j),
             Err(_) => file.webhooks,
         };
+        let smtp = match std::env::var("TYPE0_SMTP") {
+            Ok(j) => serde_json::from_str(&j).unwrap_or_else(|e| {
+                tracing::error!("invalid TYPE0_SMTP JSON: {e} — keeping file value");
+                file.smtp
+            }),
+            Err(_) => file.smtp,
+        };
         let seed_agent = env_nonempty("TYPE0_SEED_AGENT")
             .or(file.seed_agent)
             .as_deref()
@@ -974,6 +1010,7 @@ impl Config {
                 .and_then(|s| s.parse::<i64>().ok())
                 .filter(|n| *n > 0)
                 .unwrap_or(file.session_ttl_secs),
+            smtp,
             seed_agent,
         }
     }
@@ -991,6 +1028,19 @@ pub async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     state.api_token = cfg.api_token.clone();
     state.routing = cfg.routing.clone();
     state.session_ttl_secs = cfg.session_ttl_secs;
+    if let Some(smtp) = &cfg.smtp {
+        match mailer::Mailer::from_config(smtp) {
+            Ok(m) => {
+                tracing::info!(
+                    "SMTP configured ({}:{}) — email-kind channels send replies",
+                    smtp.host,
+                    smtp.port
+                );
+                state.mailer = Some(Arc::new(m));
+            }
+            Err(e) => tracing::error!("invalid SMTP config, email sending disabled: {e}"),
+        }
+    }
 
     // Channels: config-defined ones seed the store (only if that token is absent), then the store is
     // the source of truth. Runtime CRUD edits the store + the in-memory cache.
@@ -1328,6 +1378,7 @@ mod tests {
         state.set_channels(vec![Channel {
             token: "ch_care0".into(),
             hmac_secret: String::new(),
+            kind: "web".into(),
             identity_required: false,
             label: None,
             product: Some("care0".into()),
@@ -1616,6 +1667,7 @@ mod tests {
         state.set_channels(vec![Channel {
             token: "ch".into(),
             hmac_secret: String::new(),
+            kind: "web".into(),
             identity_required: false,
             label: None,
             product: None,
@@ -1864,6 +1916,7 @@ mod tests {
         state.set_channels(vec![Channel {
             token: "ch_email".into(),
             hmac_secret: String::new(),
+            kind: "email".into(),
             identity_required: false,
             label: Some("Support inbox".into()),
             product: Some("care0".into()),

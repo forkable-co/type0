@@ -156,8 +156,8 @@ Base: `/api/v1`. `Authorization: Bearer <api_token>`. Multi-tenant deployments s
 | `GET` | `/agents` | agent directory — `[{id,email,name,role,active,created_at}]`, no hashes |
 | `POST` | `/agents` | provision an agent (admin or service token); `409` on duplicate email |
 | `GET` | `/channels` | **channel directory** — `[{token,label,product,identity_required}]`, secret-free; powers product tags + the source filter in a unified agent UI |
-| `POST` | `/channels` | create a channel (`{token, hmac_secret?, identity_required?, label?, product?}`); admin/service; `409` on duplicate token |
-| `PATCH` | `/channels/{token}` | edit `hmac_secret` / `identity_required` / `label` / `product` (admin/service; token is immutable) |
+| `POST` | `/channels` | create a channel (`{token, kind?, hmac_secret?, identity_required?, label?, product?}`; `kind` is `web`\|`email`); admin/service; `409` on duplicate token |
+| `PATCH` | `/channels/{token}` | edit `kind` / `hmac_secret` / `identity_required` / `label` / `product` (admin/service; token is immutable) |
 | `DELETE` | `/channels/{token}` | remove a channel (admin/service) |
 | `POST` | `/contacts` | create/upsert a contact |
 | `GET` | `/contacts/{id}` | fetch |
@@ -380,10 +380,15 @@ POST /api/v1/intake/email        (Bearer service token / admin)
 - The message is `incoming` and runs the **same routing + triage** as the widget (team / P1 /
   article suggestions).
 
-**Outbound (agent reply → email)** flows back through webhooks (§8): a host email-sender subscribes
-with `include_outgoing: true`, receives the agent's `outgoing` message, fetches the conversation for
-the recipient (`conversation.contact.email`), and sends. type0 does not send mail itself; native SMTP
-is a possible future module.
+A channel declares a `kind`: `"web"` (widget) or `"email"`. Email intake targets an `email` channel.
+
+**Outbound (agent reply → email).** Two options:
+- **Native SMTP** (`TYPE0_SMTP`): when configured, an agent's `outgoing` message on an **email-kind**
+  channel is sent to the contact directly (subject `Re: your support request (#id)`), closing the loop
+  with no host glue. Config: `{ host, port=587, username?, password?, from, from_name?, tls }` where
+  `tls` is `starttls` (default), `tls`, or `none` (plaintext, dev only).
+- **Webhook** (§8): without SMTP, a host email-sender subscribes with `include_outgoing: true`,
+  receives the `outgoing` message, fetches `conversation.contact.email`, and sends it itself.
 
 ## 15. Reporting / metrics
 

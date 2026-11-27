@@ -152,11 +152,19 @@ pub struct Metrics {
 
 /// A widget channel (a product's embed tap). `token` is public (ships in the page); `hmac_secret`
 /// validates host-vouched identities. Seeded from config, then managed at runtime (contract §2–§3).
+fn default_channel_kind() -> String {
+    "web".into()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Channel {
     pub token: String,
     #[serde(default)]
     pub hmac_secret: String,
+    /// Intake kind: `"web"` (widget) or `"email"`. An `email` channel's outgoing agent replies are
+    /// sent as email when SMTP is configured.
+    #[serde(default = "default_channel_kind")]
+    pub kind: String,
     /// When true, `POST /contacts` must carry a valid `identifier` + `identifier_hash`.
     #[serde(default)]
     pub identity_required: bool,
@@ -193,6 +201,7 @@ pub struct ChannelPatch {
     pub identity_required: Option<bool>,
     pub label: Option<String>,
     pub product: Option<String>,
+    pub kind: Option<String>,
 }
 
 /// A help-center article (self-serve deflection). `slug` is the stable public URL key; `published`

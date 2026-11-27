@@ -261,8 +261,8 @@
         var li = document.createElement("li");
         if (c.token === chCur) li.className = "sel";
         li.innerHTML = '<div class="row-top"><span>' + esc(c.token) + '</span>' +
-          '<span class="chip product">' + esc(c.product) + "</span></div>" +
-          '<div class="row-sub">' + esc(c.label) + (c.identity_required ? ' · <span class="who">identity</span>' : "") + "</div>";
+          '<span class="chip ' + (c.kind === "email" ? "team" : "product") + '">' + esc(c.kind || "web") + "</span></div>" +
+          '<div class="row-sub">' + esc(c.product) + (c.label ? " · " + esc(c.label) : "") + (c.identity_required ? ' · <span class="who">identity</span>' : "") + "</div>";
         li.onclick = function () { openChannel(c); };
         ul.appendChild(li);
       });
@@ -274,6 +274,7 @@
     chCur = editing ? c.token : null;
     $("ch-token").value = c.token || "";
     $("ch-token").disabled = editing; // token is immutable
+    $("ch-kind").value = c.kind || "web";
     $("ch-product").value = c.product || "";
     $("ch-label").value = c.label || "";
     $("ch-identity").checked = !!c.identity_required;
@@ -286,7 +287,7 @@
   function newChannel() { fillChannel({}); loadChannelsAdmin(); $("ch-token").focus(); }
   function saveChannel() {
     var secret = $("ch-secret").value;
-    var common = { product: $("ch-product").value.trim(), label: $("ch-label").value.trim(), identity_required: $("ch-identity").checked };
+    var common = { product: $("ch-product").value.trim(), label: $("ch-label").value.trim(), identity_required: $("ch-identity").checked, kind: $("ch-kind").value };
     $("ch-status").textContent = "saving…";
     if (chCur) {
       var patch = Object.assign({}, common);
