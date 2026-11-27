@@ -133,7 +133,13 @@
   <section id="ch-editor">
     <div id="ch-empty" class="muted" style="padding:16px">Select a channel, or create a new one.</div>
     <div id="ch-form" hidden>
-      <div class="kb-row"><input id="ch-token" placeholder="token (immutable; e.g. ch_web)" /></div>
+      <div class="kb-row">
+        <input id="ch-token" placeholder="token (immutable; e.g. ch_web)" />
+        <select id="ch-kind" title="Channel kind">
+          <option value="web">web (widget)</option>
+          <option value="email">email</option>
+        </select>
+      </div>
       <div class="kb-row">
         <input id="ch-product" placeholder="product (e.g. care0)" />
         <input id="ch-label" placeholder="label (e.g. Web)" />

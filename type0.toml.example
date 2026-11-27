@@ -40,6 +40,16 @@ set = { priority = "urgent", team = "tier1" }
 match = { product = "myapp", any_keyword = ["billing", "invoice", "refund"] }
 set = { team = "billing" }
 
+# Outbound email on email-kind channels (type0 sends via SMTP). tls: "starttls" | "tls" | "none".
+# [smtp]
+# host = "smtp.example.org"
+# port = 587
+# username = "..."
+# password = "..."
+# from = "support@example.org"
+# from_name = "Support"
+# tls = "starttls"
+
 # Outbound webhooks.
 # [[webhooks]]
 # url = "https://host.example.org/type0-webhook"

@@ -6,7 +6,7 @@
 use async_trait::async_trait;
 use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
-use sqlx::Row;
+use sqlx::{Acquire, Row};
 use std::str::FromStr;
 use std::sync::Arc;
 use time::OffsetDateTime;
@@ -255,6 +255,10 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
              created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
            );"#,
     ),
+    (
+        3,
+        "ALTER TABLE channels ADD COLUMN kind TEXT NOT NULL DEFAULT 'web';",
+    ),
 ];
 
 /// Ordered Postgres migrations (see [`SQLITE_MIGRATIONS`]).
@@ -268,22 +272,29 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
              created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL
            );"#,
     ),
+    (
+        3,
+        "ALTER TABLE channels ADD COLUMN kind TEXT NOT NULL DEFAULT 'web';",
+    ),
 ];
 
 async fn migrate_sqlite(pool: &SqlitePool) -> Result<()> {
+    // Run every migration on ONE connection: a schema-changing migration (e.g. ALTER TABLE) must not
+    // leave other pooled connections with a stale prepared-statement view of the table.
+    let mut conn = pool.acquire().await?;
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS _type0_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)",
     )
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
     let applied: Vec<i64> = sqlx::query_scalar("SELECT version FROM _type0_migrations")
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
     for (version, sql) in SQLITE_MIGRATIONS {
         if applied.contains(version) {
             continue;
         }
-        let mut tx = pool.begin().await?;
+        let mut tx = conn.begin().await?;
         sqlx::raw_sql(sql).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO _type0_migrations (version, applied_at) VALUES (?,?)")
             .bind(version)
@@ -296,19 +307,21 @@ async fn migrate_sqlite(pool: &SqlitePool) -> Result<()> {
 }
 
 async fn migrate_pg(pool: &PgPool) -> Result<()> {
+    // One connection for all migrations (see migrate_sqlite).
+    let mut conn = pool.acquire().await?;
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS _type0_migrations (version BIGINT PRIMARY KEY, applied_at BIGINT NOT NULL)",
     )
-    .execute(pool)
+    .execute(&mut *conn)
     .await?;
     let applied: Vec<i64> = sqlx::query_scalar("SELECT version FROM _type0_migrations")
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await?;
     for (version, sql) in PG_MIGRATIONS {
         if applied.contains(version) {
             continue;
         }
-        let mut tx = pool.begin().await?;
+        let mut tx = conn.begin().await?;
         sqlx::raw_sql(sql).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO _type0_migrations (version, applied_at) VALUES ($1,$2)")
             .bind(version)
@@ -419,6 +432,7 @@ fn channel_from_row(r: &sqlx::sqlite::SqliteRow) -> Channel {
     Channel {
         token: r.get("token"),
         hmac_secret: r.get("hmac_secret"),
+        kind: r.get("kind"),
         identity_required: r.get::<i64, _>("identity_required") != 0,
         label: r.get("label"),
         product: r.get("product"),
@@ -893,11 +907,12 @@ impl Store for SqliteStore {
     async fn create_channel(&self, channel: &Channel) -> Result<Channel> {
         let n = now();
         sqlx::query(
-            "INSERT INTO channels (token, hmac_secret, identity_required, label, product, created_at, updated_at)
-             VALUES (?,?,?,?,?,?,?)",
+            "INSERT INTO channels (token, hmac_secret, kind, identity_required, label, product, created_at, updated_at)
+             VALUES (?,?,?,?,?,?,?,?)",
         )
         .bind(&channel.token)
         .bind(&channel.hmac_secret)
+        .bind(&channel.kind)
         .bind(channel.identity_required as i64)
         .bind(&channel.label)
         .bind(&channel.product)
@@ -929,6 +944,13 @@ impl Store for SqliteStore {
         if let Some(s) = patch.hmac_secret {
             sqlx::query("UPDATE channels SET hmac_secret = ? WHERE token = ?")
                 .bind(s)
+                .bind(token)
+                .execute(&self.pool)
+                .await?;
+        }
+        if let Some(k) = patch.kind {
+            sqlx::query("UPDATE channels SET kind = ? WHERE token = ?")
+                .bind(k)
                 .bind(token)
                 .execute(&self.pool)
                 .await?;
@@ -1303,6 +1325,7 @@ fn pg_channel_from_row(r: &PgRow) -> Channel {
     Channel {
         token: r.get("token"),
         hmac_secret: r.get("hmac_secret"),
+        kind: r.get("kind"),
         identity_required: r.get::<i64, _>("identity_required") != 0,
         label: r.get("label"),
         product: r.get("product"),
@@ -1765,11 +1788,12 @@ impl Store for PgStore {
     async fn create_channel(&self, channel: &Channel) -> Result<Channel> {
         let n = now();
         sqlx::query(
-            "INSERT INTO channels (token, hmac_secret, identity_required, label, product, created_at, updated_at)
-             VALUES ($1,$2,$3,$4,$5,$6,$7)",
+            "INSERT INTO channels (token, hmac_secret, kind, identity_required, label, product, created_at, updated_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
         )
         .bind(&channel.token)
         .bind(&channel.hmac_secret)
+        .bind(&channel.kind)
         .bind(channel.identity_required as i64)
         .bind(&channel.label)
         .bind(&channel.product)
@@ -1801,6 +1825,13 @@ impl Store for PgStore {
         if let Some(s) = patch.hmac_secret {
             sqlx::query("UPDATE channels SET hmac_secret = $1 WHERE token = $2")
                 .bind(s)
+                .bind(token)
+                .execute(&self.pool)
+                .await?;
+        }
+        if let Some(k) = patch.kind {
+            sqlx::query("UPDATE channels SET kind = $1 WHERE token = $2")
+                .bind(k)
                 .bind(token)
                 .execute(&self.pool)
                 .await?;
@@ -2434,6 +2465,7 @@ mod tests {
             .create_channel(&Channel {
                 token: "ch1".into(),
                 hmac_secret: "sek".into(),
+                kind: "web".into(),
                 identity_required: true,
                 label: Some("Web".into()),
                 product: Some("app".into()),
@@ -2448,6 +2480,7 @@ mod tests {
             .create_channel(&Channel {
                 token: "ch1".into(),
                 hmac_secret: String::new(),
+                kind: "web".into(),
                 identity_required: false,
                 label: None,
                 product: None,
@@ -2511,7 +2544,7 @@ mod tests {
                 .fetch_all(&s1.pool)
                 .await
                 .unwrap();
-        assert_eq!(versions, vec![1, 2], "all migrations recorded");
+        assert_eq!(versions, vec![1, 2, 3], "all migrations recorded");
 
         // Reconnecting re-runs the migrator: no error, no duplicate application.
         let s2 = SqliteStore::connect(&url).await.unwrap();
@@ -2519,7 +2552,7 @@ mod tests {
             .fetch_all(&s2.pool)
             .await
             .unwrap();
-        assert_eq!(again, vec![1, 2], "migrations are idempotent");
+        assert_eq!(again, vec![1, 2, 3], "migrations are idempotent");
         // Schema is actually usable after migration.
         s2.create_contact(None, None, None).await.unwrap();
 
@@ -2741,6 +2774,7 @@ mod tests {
         s.create_channel(&Channel {
             token: "pg-ch".into(),
             hmac_secret: "x".into(),
+            kind: "email".into(),
             identity_required: true,
             label: Some("Web".into()),
             product: Some("app".into()),

@@ -99,8 +99,9 @@ approximate average first-response and resolution times. The dashboard's **Overv
 email provider (SendGrid, Mailgun, Postmark, SES, …) is received by the host's glue, which POSTs a
 normalized message to `POST /api/v1/intake/email` (`{channel, from, subject?, text}`). It becomes an
 `incoming` message — threaded onto the sender's recent open conversation or a new one — and is routed
-and triaged exactly like a widget chat. Agent replies flow back out via a webhook (subscribe with
-`include_outgoing: true`) that the host turns into an email.
+and triaged exactly like a widget chat. Create the channel with `kind: "email"`. Agent replies go back
+out either via **native SMTP** (set `TYPE0_SMTP`, below — type0 sends the email itself) or, without
+SMTP, via a webhook (`include_outgoing: true`) the host turns into an email.
 
 **Help center (self-serve deflection).** Staff author **articles** (dashboard → *Help Center* tab, or
 `POST /api/v1/articles`); the embedded widget opens to a searchable help center and offers chat only as
@@ -121,6 +122,7 @@ secrets can stay in the environment while structure lives in the file.
 Config (env): `TYPE0_CONFIG` (path to a TOML config file), `TYPE0_BIND_ADDR`, `TYPE0_DATABASE_URL`, `TYPE0_API_TOKEN` (service Bearer for the
 Application API; unset = open, dev only), `TYPE0_SEED_AGENT` (`"email:password:Name"`, first admin),
 `TYPE0_SESSION_TTL_SECS` (agent session lifetime, default 604800),
+`TYPE0_SMTP` (`{host, port, username?, password?, from, from_name?, tls}` — outbound email on email channels),
 `TYPE0_CHANNELS` (`[{"token","hmac_secret","identity_required","label","product"}]`),
 `TYPE0_ROUTING` (`{auto_assign, default_team, rules:[{match,set}]}`),
 `TYPE0_WEBHOOKS` (`[{"url","secret","events":[...]}]`).
