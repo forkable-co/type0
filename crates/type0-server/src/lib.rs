@@ -23,13 +23,14 @@ use tokio_stream::wrappers::BroadcastStream;
 use type0_core::*;
 use type0_store::{Store, StoreError};
 
+mod auth;
 mod public;
 mod webhook;
+pub use auth::Caller;
 pub use webhook::WebhookSubscription;
 
-use axum::extract::Request;
 use axum::http::header::AUTHORIZATION;
-use axum::middleware::{self, Next};
+use axum::middleware;
 
 /// A server→client event pushed over SSE (and, later, outbound webhooks).
 #[derive(Debug, Clone)]
@@ -189,8 +190,11 @@ impl IntoResponse for ApiError {
 pub(crate) type ApiResult<T> = std::result::Result<T, ApiError>;
 
 pub fn router(state: AppState) -> Router {
-    // Application API — Bearer-protected (when a token is configured).
+    // Application API — authenticated as the service token OR a logged-in agent (when a token is
+    // configured; open in local dev).
     let api = Router::new()
+        .route("/me", get(auth::me))
+        .route("/agents", get(auth::list_agents).post(auth::create_agent))
         .route("/channels", get(list_channels))
         .route("/contacts", axum::routing::post(create_contact))
         .route("/contacts/{id}", get(get_contact))
@@ -206,12 +210,19 @@ pub fn router(state: AppState) -> Router {
             "/conversations/{id}/messages",
             get(list_messages).post(create_message),
         )
-        .route_layer(middleware::from_fn_with_state(state.clone(), bearer_auth));
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::require_auth,
+        ));
 
     Router::new()
         .route("/health", get(health))
         .route("/widget/v1/sdk.js", get(serve_sdk))
-        // Agent SSE stream is kept out of the Bearer group: EventSource can't set headers, so it
+        // Login issues the session token, so it sits outside the auth group. Logout reads the token
+        // from its own header.
+        .route("/auth/login", axum::routing::post(auth::login))
+        .route("/auth/logout", axum::routing::post(auth::logout))
+        // Agent SSE stream is kept out of the auth group: EventSource can't set headers, so it
         // authenticates with `?token=` (or a Bearer header) checked in the handler.
         .route("/api/v1/conversations/{id}/stream", get(app_stream))
         .route("/app", get(serve_app_html))
@@ -250,8 +261,17 @@ async fn serve_app_css() -> impl IntoResponse {
     )
 }
 
+/// Extract the `Authorization: Bearer <token>` value, if present.
+pub(crate) fn bearer_token(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .map(|s| s.to_string())
+}
+
 /// Constant-time string compare (avoids leaking the token via timing).
-fn ct_eq(a: &str, b: &str) -> bool {
+pub(crate) fn ct_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     if a.len() != b.len() {
         return false;
@@ -261,27 +281,6 @@ fn ct_eq(a: &str, b: &str) -> bool {
         diff |= x ^ y;
     }
     diff == 0
-}
-
-/// Bearer-token guard for the Application API. No configured token ⇒ open (local dev).
-async fn bearer_auth(
-    State(st): State<AppState>,
-    req: Request,
-    next: Next,
-) -> Result<Response, StatusCode> {
-    if let Some(expected) = &st.api_token {
-        let ok = req
-            .headers()
-            .get(AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.strip_prefix("Bearer "))
-            .map(|t| ct_eq(t, expected))
-            .unwrap_or(false);
-        if !ok {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-    }
-    Ok(next.run(req).await)
 }
 
 #[derive(Deserialize)]
@@ -459,17 +458,14 @@ async fn app_stream(
     Query(q): Query<AppStreamQuery>,
     headers: HeaderMap,
 ) -> Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>, StatusCode> {
-    if let Some(expected) = &st.api_token {
-        let qok = q.token.as_deref() == Some(expected.as_str());
-        let hok = headers
-            .get(AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.strip_prefix("Bearer "))
-            .map(|t| ct_eq(t, expected))
-            .unwrap_or(false);
-        if !qok && !hok {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
+    // EventSource can't set headers, so the service/session token may arrive as `?token=`; fall back
+    // to a Bearer header. Same resolution as the Application API (service token or agent session).
+    let presented = q.token.or_else(|| bearer_token(&headers));
+    if auth::resolve_caller(&st, presented.as_deref())
+        .await
+        .is_none()
+    {
+        return Err(StatusCode::UNAUTHORIZED);
     }
     let leid = last_event_id(&headers);
     Ok(build_conversation_stream(&st, id, leid).await)
@@ -485,6 +481,29 @@ pub struct Config {
     pub webhooks: Vec<WebhookSubscription>,
     /// Widget channels. From `TYPE0_CHANNELS` JSON.
     pub channels: Vec<Channel>,
+    /// Optional first-admin bootstrap, `"email:password:Name"` (`TYPE0_SEED_AGENT`). Created as an
+    /// `admin` on boot if that email has no agent yet; otherwise ignored.
+    pub seed_agent: Option<(String, String, String)>,
+}
+
+/// Parse `TYPE0_SEED_AGENT="email:password:Display Name"` (name may contain colons/spaces).
+fn parse_seed_agent(raw: &str) -> Option<(String, String, String)> {
+    let mut it = raw.splitn(3, ':');
+    let email = it.next()?.trim().to_string();
+    let password = it.next()?.to_string();
+    let name = it.next().unwrap_or("Admin").trim().to_string();
+    if email.is_empty() || password.is_empty() {
+        return None;
+    }
+    Some((
+        email,
+        password,
+        if name.is_empty() {
+            "Admin".into()
+        } else {
+            name
+        },
+    ))
 }
 
 impl Config {
@@ -503,6 +522,10 @@ impl Config {
                 .ok()
                 .and_then(|j| serde_json::from_str(&j).ok())
                 .unwrap_or_default(),
+            seed_agent: std::env::var("TYPE0_SEED_AGENT")
+                .ok()
+                .as_deref()
+                .and_then(parse_seed_agent),
         }
     }
 }
@@ -515,6 +538,25 @@ pub async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     state.channels = cfg.channels.clone();
     if state.api_token.is_none() {
         tracing::warn!("TYPE0_API_TOKEN unset — Application API is unauthenticated (dev mode)");
+    }
+
+    // Bootstrap the first admin agent if requested and absent.
+    if let Some((email, password, name)) = &cfg.seed_agent {
+        match state.store.agent_auth(email).await {
+            Ok(_) => tracing::info!("seed agent {email} already exists — skipping"),
+            Err(_) => match type0_auth::hash_password(password) {
+                Ok(hash) => match state.store.create_agent(email, name, &hash, "admin").await {
+                    Ok(a) => tracing::info!("seeded admin agent {} (#{})", a.email, a.id),
+                    Err(e) => tracing::error!("could not seed agent: {e}"),
+                },
+                Err(e) => tracing::error!("could not hash seed-agent password: {e}"),
+            },
+        }
+    }
+    if state.store.count_agents().await.unwrap_or(0) == 0 {
+        tracing::warn!(
+            "no agents exist — set TYPE0_SEED_AGENT=\"email:password:Name\" to create the first admin, or POST /api/v1/agents with the service token"
+        );
     }
 
     // Outbound webhook dispatcher consumes the same bus the SSE streams do.
@@ -654,5 +696,142 @@ mod tests {
             .status(),
             StatusCode::OK
         );
+    }
+
+    async fn json_body(res: axum::response::Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
+    }
+
+    #[tokio::test]
+    async fn agent_login_me_and_assignment() {
+        let store = type0_store::SqliteStore::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        // Seed an admin agent directly in the store.
+        let hash = type0_auth::hash_password("pw").unwrap();
+        let agent = store
+            .create_agent("ann@desk.test", "Ann", &hash, "admin")
+            .await
+            .unwrap();
+        let mut state = AppState::new(Arc::new(store));
+        state.api_token = Some("svc".into());
+        let app = router(state);
+
+        let post = |uri: &str, auth: Option<&str>, body: &str| {
+            let mut b = Request::builder()
+                .method("POST")
+                .uri(uri.to_string())
+                .header("content-type", "application/json");
+            if let Some(a) = auth {
+                b = b.header("authorization", a);
+            }
+            b.body(Body::from(body.to_string())).unwrap()
+        };
+
+        // Wrong password → 401.
+        let res = app
+            .clone()
+            .oneshot(post(
+                "/auth/login",
+                None,
+                r#"{"email":"ann@desk.test","password":"nope"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+        // Correct login → session token.
+        let res = app
+            .clone()
+            .oneshot(post(
+                "/auth/login",
+                None,
+                r#"{"email":"ann@desk.test","password":"pw"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let body = json_body(res).await;
+        let token = body["token"].as_str().unwrap().to_string();
+        let bearer = format!("Bearer {token}");
+
+        // /me resolves the session to the agent; the service token is not a person (403).
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/me")
+                    .header("authorization", &bearer)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(json_body(res).await["name"], "Ann");
+
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/me")
+                    .header("authorization", "Bearer svc")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+        // Seed a contact + conversation with the service token.
+        let res = app
+            .clone()
+            .oneshot(post(
+                "/api/v1/contacts",
+                Some("Bearer svc"),
+                r#"{"identifier":"u","name":"U"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let res = app
+            .clone()
+            .oneshot(post(
+                "/api/v1/conversations",
+                Some("Bearer svc"),
+                r#"{"channel":"ch_care0","contact_id":1}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+
+        // Self-assign as the agent, then unassign with an explicit null.
+        let patch = |body: &str| {
+            Request::builder()
+                .method("PATCH")
+                .uri("/api/v1/conversations/1")
+                .header("content-type", "application/json")
+                .header("authorization", &bearer)
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        let res = app
+            .clone()
+            .oneshot(patch(&format!(r#"{{"assignee_id":{}}}"#, agent.id)))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(json_body(res).await["assignee_id"], agent.id);
+
+        let res = app
+            .clone()
+            .oneshot(patch(r#"{"assignee_id":null}"#))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(json_body(res).await["assignee_id"].is_null());
     }
 }

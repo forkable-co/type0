@@ -19,11 +19,29 @@
 | Audience | Who | Credential | Transport |
 |---|---|---|---|
 | **Client** | the embedded widget (end-user) | `channel_token` (public) + `source_id` + host-vouched `identifier_hash` | `/api/public/v1/...` |
-| **Application** | the host backend + agents | `Authorization: Bearer <api_token>` | `/api/v1/...` |
+| **Application / service** | the host backend, integrations, bots | `Authorization: Bearer <api_token>` | `/api/v1/...` |
+| **Agent** | a logged-in human on the desk | `Authorization: Bearer <session_token>` (from `POST /auth/login`) | `/api/v1/...` |
 | **Webhook** | type0 → host (outbound) & the triage hook | per-subscription `secret` (HMAC) | signed POST to host URL |
 
 `channel_token` is public (ships in the page). `api_token` and every `secret` are **backend-only** —
-never sent to a browser.
+never sent to a browser. The **same `/api/v1` surface** accepts either the service `api_token` or an
+agent **session token**; handlers that act *as a person* (e.g. `GET /me`) require an agent.
+
+### 2.1 Agent sessions
+
+Agents are humans with an email + password (hashed server-side with **Argon2id**; the hash never
+leaves the store). Login exchanges credentials for an opaque, revocable **session token**:
+
+```
+POST /auth/login     { "email": "...", "password": "..." }   → 201 { "token": "...", "agent": {…} }
+POST /auth/logout    (Bearer <session_token>)                → 204   # revokes the token
+GET  /api/v1/me      (Bearer <session_token>)                → 200 { agent }   # 403 for the service token
+```
+
+Unknown email and wrong password both return `401` (no account enumeration). Agents are provisioned
+by an **admin** agent or the service token (`POST /api/v1/agents`); the first admin is bootstrapped
+with `TYPE0_SEED_AGENT`. The agent SSE stream accepts a session token via `?token=` (EventSource
+can't set headers).
 
 ## 3. Identity validation (HMAC-vouch)
 
@@ -124,13 +142,16 @@ Base: `/api/v1`. `Authorization: Bearer <api_token>`. Multi-tenant deployments s
 
 | Method | Path | Purpose |
 |---|---|---|
+| `GET` | `/me` | the current agent (`403` for the service token) |
+| `GET` | `/agents` | agent directory — `[{id,email,name,role,active,created_at}]`, no hashes |
+| `POST` | `/agents` | provision an agent (admin or service token); `409` on duplicate email |
 | `GET` | `/channels` | **channel directory** — `[{token,label,product,identity_required}]`, secret-free; powers product tags + the source filter in a unified agent UI |
 | `POST` | `/contacts` | create/upsert a contact |
 | `GET` | `/contacts/{id}` | fetch |
 | `POST` | `/conversations` | open a conversation (`contact_id` or `source_id`, `channel`) |
 | `GET` | `/conversations/{id}` | fetch (incl. messages) |
 | `GET` | `/conversations?status=&priority=&assignee_id=&label=&channel=&page=` | **the queue** — filter/list; `channel=<token>` scopes to one tap |
-| `PATCH` | `/conversations/{id}` | set `status` / `priority` / `assignee_id` / `labels` |
+| `PATCH` | `/conversations/{id}` | set `status` / `priority` / `assignee_id` / `labels`. `assignee_id` is tri-state: **absent** = leave; `null` = **unassign**; a number = **assign** to that agent (e.g. self-assign with your own id) |
 | `POST` | `/conversations/{id}/messages` | post `outgoing` (agent/bot) or `private` note |
 | `GET` | `/conversations/{id}/messages?since=<id>&limit=<n>` | history / reconnect backfill (cursor by message id) |
 | `GET` | `/agents` · `/teams` · `/labels` | directory |

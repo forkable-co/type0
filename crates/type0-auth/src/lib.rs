@@ -5,10 +5,34 @@
 //!
 //! Verification is constant-time (via `hmac`'s `verify_slice`).
 
+use argon2::password_hash::{
+    rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString,
+};
+use argon2::Argon2;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
 type HmacSha256 = Hmac<Sha256>;
+
+/// Hash an agent password for storage (Argon2id, random per-password salt). Returns the standard
+/// PHC string (`$argon2id$...`), which carries its own salt + parameters for verification.
+pub fn hash_password(password: &str) -> Result<String, argon2::password_hash::Error> {
+    let salt = SaltString::generate(&mut OsRng);
+    Ok(Argon2::default()
+        .hash_password(password.as_bytes(), &salt)?
+        .to_string())
+}
+
+/// Constant-time verify of a password against a stored PHC hash. A malformed stored hash verifies
+/// as `false` rather than erroring, so a corrupt row can't authenticate.
+pub fn verify_password(password: &str, phc: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(phc) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
+}
 
 /// Raw HMAC-SHA256 tag.
 fn tag(secret: &[u8], msg: &[u8]) -> [u8; 32] {
@@ -84,6 +108,17 @@ mod tests {
         ));
         assert!(!verify_webhook("whsec", "1795760516", body, "sha256=00"));
         assert!(!verify_webhook("whsec", "1795760516", body, "nope"));
+    }
+
+    #[test]
+    fn password_hash_roundtrip() {
+        let phc = hash_password("corr3ct-horse").unwrap();
+        assert!(phc.starts_with("$argon2"));
+        assert!(verify_password("corr3ct-horse", &phc));
+        assert!(!verify_password("wrong", &phc));
+        assert!(!verify_password("corr3ct-horse", "not-a-hash"));
+        // Distinct salts ⇒ distinct hashes for the same password.
+        assert_ne!(phc, hash_password("corr3ct-horse").unwrap());
     }
 
     // RFC 4231 test case 2 pins our HMAC-SHA256 to the standard vector.
