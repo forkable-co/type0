@@ -1,0 +1,223 @@
+# type0 — integration contract v1 (Phase-1 spec)
+
+> Status: **draft spec** (2026-11-27). This is the provider surface type0 implements and that hosts
+> (care0, others) integrate against. The schemes here were validated end-to-end against a
+> Chatwoot-shaped backend; type0 keeps them compatible in spirit, with neutral names and a few
+> deliberate improvements (§12). Design context: [`design.md`](design.md).
+
+## 1. Principles
+
+- **Backend-agnostic, host-vouched.** type0 never owns the host's user accounts. The host authenticates
+  its own users and *vouches* for them to type0 via a signed identifier.
+- **Everything signed, nothing guessed.** Webhooks and identity use HMAC-SHA256 with per-channel/per-
+  subscription secrets. Constant-time comparison; 5-minute replay window.
+- **Versioned + additive.** `/<api>/v1`; within a major version only additive changes.
+- **Two DBs, one contract.** The wire contract is identical on SQLite and Postgres.
+
+## 2. Audiences & authentication
+
+| Audience | Who | Credential | Transport |
+|---|---|---|---|
+| **Client** | the embedded widget (end-user) | `channel_token` (public) + `source_id` + host-vouched `identifier_hash` | `/api/public/v1/...` |
+| **Application** | the host backend + agents | `Authorization: Bearer <api_token>` | `/api/v1/...` |
+| **Webhook** | type0 → host (outbound) & the triage hook | per-subscription `secret` (HMAC) | signed POST to host URL |
+
+`channel_token` is public (ships in the page). `api_token` and every `secret` are **backend-only** —
+never sent to a browser.
+
+## 3. Identity validation (HMAC-vouch)
+
+A channel may set `identity_validation: required`. The host then proves who the user is:
+
+```
+identifier        = <stable host user id>              # e.g. "nurse.jane" or a UUID
+identifier_hash   = hex(HMAC_SHA256(channel_hmac_secret, identifier))
+```
+
+Computed **server-side by the host** (never in browser JS), handed to the widget via `setUser`
+(§4). type0 recomputes and rejects a mismatch. `channel_hmac_secret` is backend-only.
+
+## 4. Widget embed (JS contract)
+
+Host injects the loader (server-rendered, `channel_token` only):
+
+```html
+<script>
+(function(d,t){
+  var BASE="https://help.example.org", TOKEN="<channel_token>";
+  var g=d.createElement(t),s=d.getElementsByTagName(t)[0];
+  g.src=BASE+"/widget/v1/sdk.js"; g.async=true;
+  s.parentNode.insertBefore(g,s);
+  g.onload=function(){ window.type0.run({ channelToken: TOKEN, baseUrl: BASE }); };
+})(document,"script");
+</script>
+```
+
+Global API: `window.type0`
+- `run({ channelToken, baseUrl })` — boot.
+- `setUser(identifier, { name?, email?, identifier_hash? })` — identify (post-auth).
+- `setConversationAttributes({ ... })` — attach host context (route, app version, tenant).
+- `on("ready" | "message" | "unread", cb)` / `reset()`.
+
+Event `type0:ready` fires when the widget is live (the host calls `setUser` then).
+
+## 5. Public client API (widget ↔ type0)
+
+Base: `/api/public/v1/channels/{channel_token}`. No bearer; identity via `identifier_hash` when
+required.
+
+**Create / upsert contact**
+```
+POST /contacts
+{ "identifier": "nurse.jane", "name": "Jane", "email": "...", "identifier_hash": "9d36...",
+  "attributes": { "tenant": "akld-central", "role": "practice_manager" } }
+→ 200 { "source_id": "a1b2…", "stream_token": "st_…", "contact": { "id": 42, "identifier": "nurse.jane" } }
+```
+`source_id` identifies this contact-on-channel; `stream_token` authorizes the SSE stream (§5.1).
+
+**Create conversation**
+```
+POST /contacts/{source_id}/conversations
+→ 200 { "id": 1, "status": "pending" }
+```
+
+**Send a message (incoming, from the user)**
+```
+POST /contacts/{source_id}/conversations/{id}/messages
+{ "content": "How do I file an ACC45 claim?" }
+→ 200 { "id": 10, "type": "incoming", "created_at": "…" }
+```
+
+### 5.1 Live updates — SSE
+```
+GET /contacts/{source_id}/conversations/{id}/stream?stream_token=st_…
+Accept: text/event-stream
+```
+Server pushes agent replies and status changes. Standard `EventSource`; auto-reconnect + resume via
+`Last-Event-ID`.
+```
+event: message.created
+id: 018f…-7
+data: {"id":11,"type":"outgoing","content":"Here's how…","created_at":"…"}
+```
+
+## 6. Application API (host backend + agents ↔ type0)
+
+Base: `/api/v1`. `Authorization: Bearer <api_token>`. Multi-tenant deployments scope with
+`X-Type0-Tenant: <id>` (omitted in single-tenant mode).
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/contacts` | create/upsert a contact |
+| `GET` | `/contacts/{id}` | fetch |
+| `POST` | `/conversations` | open a conversation (`contact_id` or `source_id`, `channel`) |
+| `GET` | `/conversations/{id}` | fetch (incl. messages) |
+| `GET` | `/conversations?status=&priority=&assignee_id=&label=&page=` | **the queue** — filter/list |
+| `PATCH` | `/conversations/{id}` | set `status` / `priority` / `assignee_id` / `labels` |
+| `POST` | `/conversations/{id}/messages` | post `outgoing` (agent/bot) or `private` note |
+| `GET` | `/conversations/{id}/messages` | list |
+| `GET` | `/agents` · `/teams` · `/labels` | directory |
+
+**Reply + handoff (what a triage bot does)**
+```
+POST /conversations/1/messages   { "content": "Here's how…", "type": "outgoing" }
+PATCH /conversations/1           { "status": "open", "assignee_id": null }      # hand to humans
+```
+
+**Message object**
+```json
+{ "id": 11, "conversation_id": 1, "type": "outgoing", "content": "…", "private": false,
+  "sender": { "type": "agent", "id": 3, "name": "Support" }, "content_type": "text",
+  "created_at": "2026-11-27T06:21:56Z" }
+```
+
+**Conversation object**
+```json
+{ "id": 1, "channel": "web", "status": "open", "priority": "urgent",
+  "contact": { "id": 42, "identifier": "nurse.jane", "name": "Jane" },
+  "assignee_id": 3, "team_id": null, "labels": ["billing"],
+  "attributes": { "tenant": "akld-central", "route": "/claims/acc45", "app_version": "1.8.2" },
+  "last_activity_at": "…", "created_at": "…" }
+```
+
+## 7. Vocabulary
+
+- **status:** `pending` (bot/triage owns it) · `open` (needs a human) · `snoozed` · `resolved`.
+- **priority:** `none` · `low` · `medium` · `high` · `urgent` (P1).
+- **message type:** `incoming` (contact) · `outgoing` (agent/bot) · `activity` (system). `private: true`
+  marks an internal note (never shown to the contact).
+- **content_type:** `text` (v1). Reserved for `markdown`, `input_select`, etc. later.
+
+## 8. Outbound webhooks (type0 → host)
+
+A subscription = `{ url, secret, events[] }`, per channel or global.
+
+**Events:** `conversation.created`, `conversation.updated`, `conversation.status_changed`,
+`message.created`, `message.updated`.
+
+**Envelope**
+```json
+{ "event": "message.created", "timestamp": 1795760516, "delivery_id": "018f…",
+  "data": { /* message or conversation object, §6 */ } }
+```
+
+**Signature headers**
+```
+X-Type0-Signature:  sha256=<hex(HMAC_SHA256(secret, "{X-Type0-Timestamp}.{raw_body}"))>
+X-Type0-Timestamp:  1795760516
+X-Type0-Delivery:   018f…
+```
+Verify over the **raw body**, constant-time, reject timestamps older than 300 s.
+
+**Delivery:** POST JSON; success = 2xx. Retries: 3 attempts, exponential backoff (e.g. 10 s / 1 m /
+10 m); after that the delivery is dropped and logged.
+
+**Egress (deliberate difference, §12):** type0 does **not** hard-block private/loopback targets.
+Self-hosting hosts legitimately point webhooks at internal addresses. Instead, egress is governed by a
+config `webhook_allow` policy (`any` for a trusted single-box deploy, or an explicit allowlist), with a
+warning when `any` is set. (Chatwoot's SafeFetch block is what prevented local `host.docker.internal`
+delivery in the care0 validation.)
+
+## 9. Triage hook (bot handoff)
+
+A channel may name a **triage endpoint** (a webhook subscribed to `message.created`). When a channel
+has one, new conversations start `status: pending`. type0 posts each incoming message to it; the host
+runs its own triage (e.g. an LLM) and either:
+- **answers** — `POST /conversations/{id}/messages {type:"outgoing"}` (conversation stays `pending`), or
+- **hands off** — `PATCH /conversations/{id} {status:"open"}` (a human takes it).
+
+type0 only forwards `type:"incoming"` messages to the triage endpoint (never its own `outgoing`),
+preventing reply loops.
+
+## 10. Errors
+
+```json
+{ "error": { "code": "invalid_signature", "message": "signature mismatch" } }
+```
+`400` validation · `401` bad/absent credential · `403` forbidden · `404` not found · `409` conflict ·
+`422` unprocessable · `429` rate-limited · `5xx` server. Webhook receivers return `401` on signature
+failure, `2xx` on accept.
+
+## 11. Versioning
+
+`/api/v1` and `/api/public/v1`. Within v1: additive fields only; clients must ignore unknown fields.
+Breaking changes ⇒ `/v2`, with v1 supported through a published deprecation window.
+
+## 12. Deliberate differences from Chatwoot (and care0 adapter mapping)
+
+Kept compatible in shape (so care0's validated `support_routes.rs` ports with small deltas):
+- **Identity:** same `HMAC_SHA256(secret, identifier)` hex — **unchanged**.
+- **Webhook signature:** same `sha256=HMAC(secret, "{ts}.{body}")` — **header renamed**
+  `X-Chatwoot-Signature` → `X-Type0-Signature` (and `-Timestamp`/`-Delivery`).
+- **Triage loop / handoff:** same `pending → open` semantics — **unchanged**.
+
+Deliberately different:
+- **Auth:** standard `Authorization: Bearer` instead of the `api_access_token` header.
+- **Push:** **SSE** instead of ActionCable websockets (design.md §5).
+- **Egress:** configurable `webhook_allow` instead of a hard private-IP block (§8).
+- **Model:** a **conversation is the ticket** (status/priority/assignee/labels on it) — no separate
+  ticket entity.
+
+**care0 adapter deltas** (from the current Chatwoot-targeted code): rename the three verified headers,
+switch the outbound token header to `Bearer`, and point `*_BASE_URL` at type0. The widget loader,
+`/support/identity` HMAC, and `/support/webhook` verify/triage logic are otherwise unchanged.

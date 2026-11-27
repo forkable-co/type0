@@ -34,6 +34,8 @@ one database** — Raspberry-Pi-deployable, offline-first, no lock-in.
 
 - [`docs/design.md`](docs/design.md) — full design: contract, seams, architecture, roadmap, open
   questions.
+- [`docs/contract.md`](docs/contract.md) — the Phase-1 integration contract (provider API: widget,
+  REST, webhooks, identity + signature schemes).
 
 ## Layout (planned)
 
