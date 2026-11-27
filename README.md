@@ -99,7 +99,12 @@ GET /api/public/v1/help/articles?q=password       # case-insensitive search, pub
 GET /api/public/v1/help/articles/<slug>           # 404 for drafts
 ```
 
-Config (env): `TYPE0_BIND_ADDR`, `TYPE0_DATABASE_URL`, `TYPE0_API_TOKEN` (service Bearer for the
+**Config file (optional).** Instead of packing structure into env vars, drop a `type0.toml` next to the
+binary (or point `TYPE0_CONFIG` at one) — see [`type0.toml.example`](type0.toml.example). Channels,
+routing and webhooks are native TOML there. Any `TYPE0_*` env var still **overrides** the file, so
+secrets can stay in the environment while structure lives in the file.
+
+Config (env): `TYPE0_CONFIG` (path to a TOML config file), `TYPE0_BIND_ADDR`, `TYPE0_DATABASE_URL`, `TYPE0_API_TOKEN` (service Bearer for the
 Application API; unset = open, dev only), `TYPE0_SEED_AGENT` (`"email:password:Name"`, first admin),
 `TYPE0_SESSION_TTL_SECS` (agent session lifetime, default 604800),
 `TYPE0_CHANNELS` (`[{"token","hmac_secret","identity_required","label","product"}]`),
