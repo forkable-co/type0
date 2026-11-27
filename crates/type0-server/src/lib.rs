@@ -206,6 +206,11 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/me", get(auth::me))
         .route("/agents", get(auth::list_agents).post(auth::create_agent))
+        .route("/articles", get(list_articles).post(create_article))
+        .route(
+            "/articles/{id}",
+            get(get_article).patch(patch_article).delete(delete_article),
+        )
         .route("/teams", get(list_teams).post(create_team))
         .route(
             "/teams/{id}/members",
@@ -315,6 +320,142 @@ struct NewContactBody {
 /// conversation with its product and offer a per-source filter. Secret-free.
 async fn list_channels(State(st): State<AppState>) -> impl IntoResponse {
     Json(st.channel_directory())
+}
+
+/// Turn a title into a URL-safe slug: lowercase, alphanumerics kept, runs of anything else → `-`.
+pub(crate) fn slugify(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut dash = false;
+    for ch in s.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.extend(ch.to_lowercase());
+            dash = false;
+        } else if !dash && !out.is_empty() {
+            out.push('-');
+            dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+#[derive(Deserialize)]
+struct ArticleFilterQuery {
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+    /// Admins can list drafts too; default is published-only.
+    #[serde(default)]
+    include_drafts: bool,
+}
+
+async fn list_articles(
+    State(st): State<AppState>,
+    Query(f): Query<ArticleFilterQuery>,
+) -> ApiResult<impl IntoResponse> {
+    let filter = type0_core::ArticleFilter {
+        published_only: !f.include_drafts,
+        category: f.category,
+        q: f.q,
+        limit: f.limit,
+    };
+    Ok(Json(st.store.list_articles(filter).await?))
+}
+
+async fn get_article(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+) -> ApiResult<impl IntoResponse> {
+    Ok(Json(st.store.get_article(id).await?))
+}
+
+#[derive(Deserialize)]
+struct NewArticleBody {
+    #[serde(default)]
+    slug: Option<String>,
+    title: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    published: bool,
+}
+
+async fn create_article(
+    State(st): State<AppState>,
+    Json(b): Json<NewArticleBody>,
+) -> ApiResult<impl IntoResponse> {
+    if b.title.trim().is_empty() {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unprocessable",
+            "title is required",
+        ));
+    }
+    let mut slug = b
+        .slug
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| slugify(&s))
+        .unwrap_or_else(|| slugify(&b.title));
+    if slug.is_empty() {
+        slug = format!("article-{}", uuid::Uuid::new_v4().simple());
+    }
+    if st.store.get_article_by_slug(&slug).await.is_ok() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            "an article with that slug already exists",
+        ));
+    }
+    let article = st
+        .store
+        .create_article(
+            &slug,
+            b.title.trim(),
+            &b.body,
+            b.category.as_deref(),
+            b.published,
+        )
+        .await?;
+    Ok((StatusCode::CREATED, Json(article)))
+}
+
+async fn patch_article(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Json(mut patch): Json<type0_core::ArticlePatch>,
+) -> ApiResult<impl IntoResponse> {
+    if let Some(s) = patch.slug.take() {
+        let slug = slugify(&s);
+        // A slug change must stay unique (allow keeping the article's own slug).
+        if let Ok(existing) = st.store.get_article_by_slug(&slug).await {
+            if existing.id != id {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "conflict",
+                    "an article with that slug already exists",
+                ));
+            }
+        }
+        patch.slug = Some(slug);
+    }
+    Ok(Json(st.store.update_article(id, patch).await?))
+}
+
+async fn delete_article(
+    State(st): State<AppState>,
+    axum::Extension(caller): axum::Extension<Caller>,
+    Path(id): Path<i64>,
+) -> ApiResult<impl IntoResponse> {
+    require_admin(&caller)?;
+    st.store.delete_article(id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn list_teams(State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
@@ -1141,5 +1282,89 @@ mod tests {
 
         let token = login_token(&app).await;
         assert_eq!(me_status(&app, &token).await, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn kb_publish_gate_and_public_search() {
+        let store = type0_store::SqliteStore::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let mut state = AppState::new(Arc::new(store));
+        state.api_token = Some("svc".into());
+        let app = router(state);
+
+        let svc_post = |uri: &str, body: &str| {
+            Request::builder()
+                .method("POST")
+                .uri(uri.to_string())
+                .header("content-type", "application/json")
+                .header("authorization", "Bearer svc")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+        let public_get = |uri: &str| {
+            app.clone().oneshot(
+                Request::builder()
+                    .uri(uri.to_string())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+
+        // Create as a draft; slug derived from the title.
+        let res = app
+            .clone()
+            .oneshot(svc_post(
+                "/api/v1/articles",
+                r#"{"title":"Reset Your Password","body":"Use the forgot-password link."}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let created = json_body(res).await;
+        let id = created["id"].as_i64().unwrap();
+        assert_eq!(created["slug"], "reset-your-password");
+        assert_eq!(created["published"], false);
+
+        // Draft is invisible publicly.
+        let res = public_get("/api/public/v1/help/articles?q=password")
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(json_body(res).await.as_array().unwrap().len(), 0);
+        assert_eq!(
+            public_get("/api/public/v1/help/articles/reset-your-password")
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+
+        // Publish it.
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/v1/articles/{id}"))
+                    .header("content-type", "application/json")
+                    .header("authorization", "Bearer svc")
+                    .body(Body::from(r#"{"published":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+
+        // Now publicly searchable and fetchable by slug.
+        let res = public_get("/api/public/v1/help/articles?q=PASSWORD")
+            .await
+            .unwrap();
+        assert_eq!(json_body(res).await.as_array().unwrap().len(), 1);
+        let res = public_get("/api/public/v1/help/articles/reset-your-password")
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(json_body(res).await["title"], "Reset Your Password");
     }
 }

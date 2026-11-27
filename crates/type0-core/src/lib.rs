@@ -112,6 +112,44 @@ pub struct Agent {
     pub created_at: OffsetDateTime,
 }
 
+/// A help-center article (self-serve deflection). `slug` is the stable public URL key; `published`
+/// gates whether end-users see it. `body` is Markdown/plain text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Article {
+    pub id: i64,
+    pub slug: String,
+    pub title: String,
+    pub body: String,
+    pub category: Option<String>,
+    pub published: bool,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+}
+
+/// Filters for listing articles (contract §13). `published_only` is forced on for the public API.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ArticleFilter {
+    pub published_only: bool,
+    pub category: Option<String>,
+    /// Case-insensitive substring over title + body.
+    pub q: Option<String>,
+    pub limit: Option<i64>,
+}
+
+/// Partial update to an article (set any subset). Empty `category` clears it.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ArticlePatch {
+    pub slug: Option<String>,
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub category: Option<String>,
+    pub published: Option<bool>,
+}
+
 /// A team: a named group of agents a conversation can be routed to (e.g. "Billing", "Clinical").
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Team {

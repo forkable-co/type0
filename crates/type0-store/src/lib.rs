@@ -91,6 +91,21 @@ pub trait Store: Send + Sync + 'static {
     /// number removed.
     async fn delete_expired_sessions(&self, now: i64) -> Result<u64>;
 
+    // ---- help center ----
+    async fn create_article(
+        &self,
+        slug: &str,
+        title: &str,
+        body: &str,
+        category: Option<&str>,
+        published: bool,
+    ) -> Result<Article>;
+    async fn get_article(&self, id: i64) -> Result<Article>;
+    async fn get_article_by_slug(&self, slug: &str) -> Result<Article>;
+    async fn list_articles(&self, filter: ArticleFilter) -> Result<Vec<Article>>;
+    async fn update_article(&self, id: i64, patch: ArticlePatch) -> Result<Article>;
+    async fn delete_article(&self, id: i64) -> Result<()>;
+
     // ---- teams & routing ----
     async fn create_team(&self, name: &str) -> Result<Team>;
     async fn get_team(&self, id: i64) -> Result<Team>;
@@ -173,6 +188,16 @@ CREATE TABLE IF NOT EXISTS team_members (
   agent_id INTEGER NOT NULL,
   PRIMARY KEY (team_id, agent_id)
 );
+CREATE TABLE IF NOT EXISTS articles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  slug TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  category TEXT,
+  published INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 "#;
 
 #[derive(Clone)]
@@ -222,6 +247,19 @@ fn conv_from_row(r: &sqlx::sqlite::SqliteRow) -> Result<Conversation> {
         labels,
         created_at: ts(r.get("created_at"))?,
         last_activity_at: ts(r.get("last_activity_at"))?,
+    })
+}
+
+fn article_from_row(r: &sqlx::sqlite::SqliteRow) -> Result<Article> {
+    Ok(Article {
+        id: r.get("id"),
+        slug: r.get("slug"),
+        title: r.get("title"),
+        body: r.get("body"),
+        category: r.get("category"),
+        published: r.get::<i64, _>("published") != 0,
+        created_at: ts(r.get("created_at"))?,
+        updated_at: ts(r.get("updated_at"))?,
     })
 }
 
@@ -582,6 +620,134 @@ impl Store for SqliteStore {
         Ok(r.rows_affected())
     }
 
+    async fn create_article(
+        &self,
+        slug: &str,
+        title: &str,
+        body: &str,
+        category: Option<&str>,
+        published: bool,
+    ) -> Result<Article> {
+        let n = now();
+        let id: i64 = sqlx::query(
+            "INSERT INTO articles (slug, title, body, category, published, created_at, updated_at)
+             VALUES (?,?,?,?,?,?,?) RETURNING id",
+        )
+        .bind(slug)
+        .bind(title)
+        .bind(body)
+        .bind(category)
+        .bind(published as i64)
+        .bind(n)
+        .bind(n)
+        .fetch_one(&self.pool)
+        .await?
+        .get("id");
+        self.get_article(id).await
+    }
+
+    async fn get_article(&self, id: i64) -> Result<Article> {
+        let row = sqlx::query("SELECT * FROM articles WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        article_from_row(&row)
+    }
+
+    async fn get_article_by_slug(&self, slug: &str) -> Result<Article> {
+        let row = sqlx::query("SELECT * FROM articles WHERE slug = ?")
+            .bind(slug)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        article_from_row(&row)
+    }
+
+    async fn list_articles(&self, filter: ArticleFilter) -> Result<Vec<Article>> {
+        let mut sql = String::from("SELECT * FROM articles WHERE 1=1");
+        if filter.published_only {
+            sql.push_str(" AND published = 1");
+        }
+        if filter.category.is_some() {
+            sql.push_str(" AND category = ?");
+        }
+        if filter.q.is_some() {
+            sql.push_str(" AND (title LIKE ? OR body LIKE ?)");
+        }
+        sql.push_str(" ORDER BY updated_at DESC LIMIT ?");
+
+        let mut q = sqlx::query(&sql);
+        if let Some(c) = &filter.category {
+            q = q.bind(c.clone());
+        }
+        if let Some(term) = &filter.q {
+            let like = format!("%{term}%");
+            q = q.bind(like.clone()).bind(like);
+        }
+        q = q.bind(filter.limit.unwrap_or(100).clamp(1, 500));
+        let rows = q.fetch_all(&self.pool).await?;
+        rows.iter().map(article_from_row).collect()
+    }
+
+    async fn update_article(&self, id: i64, patch: ArticlePatch) -> Result<Article> {
+        self.get_article(id).await?; // 404 if missing
+        if let Some(s) = patch.slug {
+            sqlx::query("UPDATE articles SET slug = ? WHERE id = ?")
+                .bind(s)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
+        if let Some(t) = patch.title {
+            sqlx::query("UPDATE articles SET title = ? WHERE id = ?")
+                .bind(t)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
+        if let Some(b) = patch.body {
+            sqlx::query("UPDATE articles SET body = ? WHERE id = ?")
+                .bind(b)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
+        if let Some(c) = patch.category {
+            // Empty string clears the category.
+            let val = if c.is_empty() { None } else { Some(c) };
+            sqlx::query("UPDATE articles SET category = ? WHERE id = ?")
+                .bind(val)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
+        if let Some(p) = patch.published {
+            sqlx::query("UPDATE articles SET published = ? WHERE id = ?")
+                .bind(p as i64)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
+        sqlx::query("UPDATE articles SET updated_at = ? WHERE id = ?")
+            .bind(now())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        self.get_article(id).await
+    }
+
+    async fn delete_article(&self, id: i64) -> Result<()> {
+        let r = sqlx::query("DELETE FROM articles WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        if r.rows_affected() == 0 {
+            return Err(StoreError::NotFound);
+        }
+        Ok(())
+    }
+
     async fn create_team(&self, name: &str) -> Result<Team> {
         let id: i64 = sqlx::query("INSERT INTO teams (name, created_at) VALUES (?,?) RETURNING id")
             .bind(name)
@@ -745,6 +911,10 @@ CREATE TABLE IF NOT EXISTS teams (
 CREATE TABLE IF NOT EXISTS team_members (
   team_id BIGINT NOT NULL, agent_id BIGINT NOT NULL, PRIMARY KEY (team_id, agent_id)
 );
+CREATE TABLE IF NOT EXISTS articles (
+  id BIGSERIAL PRIMARY KEY, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL, body TEXT NOT NULL,
+  category TEXT, published BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL
+);
 "#;
 
 fn pg_conv_from_row(r: &PgRow) -> Result<Conversation> {
@@ -765,6 +935,19 @@ fn pg_conv_from_row(r: &PgRow) -> Result<Conversation> {
         labels,
         created_at: ts(r.get("created_at"))?,
         last_activity_at: ts(r.get("last_activity_at"))?,
+    })
+}
+
+fn pg_article_from_row(r: &PgRow) -> Result<Article> {
+    Ok(Article {
+        id: r.get("id"),
+        slug: r.get("slug"),
+        title: r.get("title"),
+        body: r.get("body"),
+        category: r.get("category"),
+        published: r.get::<i64, _>("published") != 0,
+        created_at: ts(r.get("created_at"))?,
+        updated_at: ts(r.get("updated_at"))?,
     })
 }
 
@@ -1112,6 +1295,125 @@ impl Store for PgStore {
         Ok(r.rows_affected())
     }
 
+    async fn create_article(
+        &self,
+        slug: &str,
+        title: &str,
+        body: &str,
+        category: Option<&str>,
+        published: bool,
+    ) -> Result<Article> {
+        let n = now();
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO articles (slug, title, body, category, published, created_at, updated_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+        )
+        .bind(slug)
+        .bind(title)
+        .bind(body)
+        .bind(category)
+        .bind(published as i64)
+        .bind(n)
+        .bind(n)
+        .fetch_one(&self.pool)
+        .await?;
+        self.get_article(id).await
+    }
+
+    async fn get_article(&self, id: i64) -> Result<Article> {
+        let row = sqlx::query("SELECT * FROM articles WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        pg_article_from_row(&row)
+    }
+
+    async fn get_article_by_slug(&self, slug: &str) -> Result<Article> {
+        let row = sqlx::query("SELECT * FROM articles WHERE slug = $1")
+            .bind(slug)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        pg_article_from_row(&row)
+    }
+
+    async fn list_articles(&self, filter: ArticleFilter) -> Result<Vec<Article>> {
+        let like = filter.q.as_ref().map(|t| format!("%{t}%"));
+        let rows = sqlx::query(
+            "SELECT * FROM articles
+             WHERE ($1 = 0 OR published = 1)
+               AND ($2::text IS NULL OR category = $2)
+               AND ($3::text IS NULL OR title ILIKE $3 OR body ILIKE $3)
+             ORDER BY updated_at DESC
+             LIMIT $4",
+        )
+        .bind(filter.published_only as i64)
+        .bind(filter.category)
+        .bind(like)
+        .bind(filter.limit.unwrap_or(100).clamp(1, 500))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(pg_article_from_row).collect()
+    }
+
+    async fn update_article(&self, id: i64, patch: ArticlePatch) -> Result<Article> {
+        self.get_article(id).await?;
+        if let Some(s) = patch.slug {
+            sqlx::query("UPDATE articles SET slug = $1 WHERE id = $2")
+                .bind(s)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
+        if let Some(t) = patch.title {
+            sqlx::query("UPDATE articles SET title = $1 WHERE id = $2")
+                .bind(t)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
+        if let Some(b) = patch.body {
+            sqlx::query("UPDATE articles SET body = $1 WHERE id = $2")
+                .bind(b)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
+        if let Some(c) = patch.category {
+            let val = if c.is_empty() { None } else { Some(c) };
+            sqlx::query("UPDATE articles SET category = $1 WHERE id = $2")
+                .bind(val)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
+        if let Some(p) = patch.published {
+            sqlx::query("UPDATE articles SET published = $1 WHERE id = $2")
+                .bind(p as i64)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
+        sqlx::query("UPDATE articles SET updated_at = $1 WHERE id = $2")
+            .bind(now())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        self.get_article(id).await
+    }
+
+    async fn delete_article(&self, id: i64) -> Result<()> {
+        let r = sqlx::query("DELETE FROM articles WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        if r.rows_affected() == 0 {
+            return Err(StoreError::NotFound);
+        }
+        Ok(())
+    }
+
     async fn create_team(&self, name: &str) -> Result<Team> {
         let id: i64 =
             sqlx::query_scalar("INSERT INTO teams (name, created_at) VALUES ($1,$2) RETURNING id")
@@ -1382,6 +1684,97 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn article_crud_and_search() {
+        let s = SqliteStore::connect("sqlite::memory:").await.unwrap();
+        let a = s
+            .create_article(
+                "reset-password",
+                "How to reset your password",
+                "Click forgot password on the login screen.",
+                Some("account"),
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(a.published);
+        assert_eq!(
+            s.get_article_by_slug("reset-password").await.unwrap().id,
+            a.id
+        );
+
+        // A draft is excluded from published-only listings.
+        s.create_article("secret-draft", "Draft", "not ready", None, false)
+            .await
+            .unwrap();
+        let pub_list = s
+            .list_articles(ArticleFilter {
+                published_only: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(pub_list.len(), 1);
+
+        // Search matches title/body case-insensitively.
+        let hits = s
+            .list_articles(ArticleFilter {
+                published_only: true,
+                q: Some("PASSWORD".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(s
+            .list_articles(ArticleFilter {
+                published_only: true,
+                q: Some("nomatch".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .is_empty());
+
+        // Publish the draft via patch, then it appears; delete removes it.
+        let drafts = s.list_articles(ArticleFilter::default()).await.unwrap();
+        assert_eq!(drafts.len(), 2);
+        let draft_id = drafts.iter().find(|x| x.slug == "secret-draft").unwrap().id;
+        let updated = s
+            .update_article(
+                draft_id,
+                ArticlePatch {
+                    published: Some(true),
+                    category: Some("account".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(updated.published);
+        assert_eq!(updated.category.as_deref(), Some("account"));
+        assert_eq!(
+            s.list_articles(ArticleFilter {
+                published_only: true,
+                category: Some("account".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .len(),
+            2
+        );
+        s.delete_article(draft_id).await.unwrap();
+        assert!(matches!(
+            s.get_article(draft_id).await,
+            Err(StoreError::NotFound)
+        ));
+        assert!(matches!(
+            s.delete_article(9999).await,
+            Err(StoreError::NotFound)
+        ));
+    }
+
     // Runs only when TYPE0_TEST_PG points at a throwaway Postgres; otherwise skipped.
     #[tokio::test]
     async fn postgres_roundtrip_if_configured() {
@@ -1392,7 +1785,7 @@ mod tests {
         let s = PgStore::connect(&url).await.unwrap();
         let pool = PgPool::connect(&url).await.unwrap();
         sqlx::raw_sql(
-            "TRUNCATE messages, conversations, contacts, contact_channels, agents, sessions, teams, team_members RESTART IDENTITY",
+            "TRUNCATE messages, conversations, contacts, contact_channels, agents, sessions, teams, team_members, articles RESTART IDENTITY",
         )
         .execute(&pool)
         .await
@@ -1527,5 +1920,59 @@ mod tests {
         assert_eq!(s.least_loaded_member(team.id).await.unwrap(), Some(rau.id));
         s.remove_team_member(team.id, rau.id).await.unwrap();
         assert_eq!(s.list_team_members(team.id).await.unwrap().len(), 1);
+
+        // ---- articles (Postgres dialect: LIKE search + published filter) ----
+        s.create_article(
+            "pg-pw",
+            "Reset password",
+            "forgot password flow",
+            Some("account"),
+            true,
+        )
+        .await
+        .unwrap();
+        s.create_article("pg-draft", "Draft", "hidden", None, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            s.list_articles(ArticleFilter {
+                published_only: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .len(),
+            1
+        );
+        assert_eq!(
+            s.list_articles(ArticleFilter {
+                published_only: true,
+                q: Some("PASSWORD".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .len(),
+            1
+        );
+        let art = s.get_article_by_slug("pg-pw").await.unwrap();
+        s.update_article(
+            art.id,
+            ArticlePatch {
+                published: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(s
+            .list_articles(ArticleFilter {
+                published_only: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .is_empty());
+        s.delete_article(art.id).await.unwrap();
     }
 }

@@ -1,17 +1,24 @@
 // type0 widget SDK (contract §4). Framework-free. Served at /widget/v1/sdk.js.
+// Help-first: opens to a searchable help center (self-serve deflection); chat is the fallback.
 // Host usage:
 //   window.type0.run({ channelToken: "...", baseUrl: "https://help.example.org" });
 //   window.type0.setUser("user-id", { name, email, identifier_hash });   // identity_hash from host
+//   // options: run({ ..., help: false })  → open straight to chat
 (function () {
-  var S = { base: "", token: "", source: null, streamTok: null, conv: null, seen: {}, es: null };
+  var S = { base: "", token: "", source: null, streamTok: null, conv: null, seen: {}, es: null, help: true };
 
-  function api(path, body) {
+  function req(method, path, body) {
     return fetch(S.base + path, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body || {}),
+      method: method,
+      headers: body ? { "content-type": "application/json" } : {},
+      body: body ? JSON.stringify(body) : undefined,
     }).then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); });
   }
+  var get = function (p) { return req("GET", p); };
+  var post = function (p, b) { return req("POST", p, b || {}); };
+  var churl = function (suffix) {
+    return "/api/public/v1/channels/" + encodeURIComponent(S.token) + "/contacts" + (suffix || "");
+  };
 
   function el(tag, css, text) {
     var e = document.createElement(tag);
@@ -20,63 +27,152 @@
     return e;
   }
 
-  var panel, list, input;
+  var panel, headTitle, backBtn, helpView, results, search, chatView, list, input;
+
   function ui() {
     var btn = el("button", "position:fixed;right:20px;bottom:20px;width:56px;height:56px;border-radius:50%;border:0;background:#1f6feb;color:#fff;font-size:24px;cursor:pointer;z-index:2147483000", "💬");
-    panel = el("div", "position:fixed;right:20px;bottom:88px;width:340px;height:460px;background:#fff;border:1px solid #d0d7de;border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,.18);display:none;flex-direction:column;overflow:hidden;z-index:2147483000;font:14px system-ui");
-    var head = el("div", "background:#1f6feb;color:#fff;padding:12px 14px;font-weight:600", "Support");
+    panel = el("div", "position:fixed;right:20px;bottom:88px;width:360px;height:520px;background:#fff;border:1px solid #d0d7de;border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,.18);display:none;flex-direction:column;overflow:hidden;z-index:2147483000;font:14px system-ui;color:#111");
+
+    var head = el("div", "background:#1f6feb;color:#fff;padding:12px 14px;font-weight:600;display:flex;align-items:center;gap:8px");
+    backBtn = el("span", "cursor:pointer;display:none", "‹ Back");
+    headTitle = el("span", "flex:1", "Help");
+    head.appendChild(backBtn); head.appendChild(headTitle);
+
+    // ----- help view -----
+    helpView = el("div", "flex:1;display:flex;flex-direction:column;min-height:0");
+    var sbox = el("div", "padding:12px;border-bottom:1px solid #eee");
+    search = el("input", "width:100%;box-sizing:border-box;border:1px solid #d0d7de;border-radius:8px;padding:9px 11px;outline:none");
+    search.placeholder = "Search for help…";
+    sbox.appendChild(search);
+    results = el("div", "flex:1;overflow-y:auto;padding:8px 12px");
+    var chatCta = el("button", "margin:10px 12px;border:0;background:#1f6feb;color:#fff;border-radius:8px;padding:10px;cursor:pointer;font:inherit", "Still need help? Chat with us");
+    helpView.appendChild(sbox); helpView.appendChild(results); helpView.appendChild(chatCta);
+
+    // ----- chat view -----
+    chatView = el("div", "flex:1;display:none;flex-direction:column;min-height:0");
     list = el("div", "flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px");
     var bar = el("div", "display:flex;border-top:1px solid #eee");
-    input = el("input", "flex:1;border:0;padding:12px;outline:none");
+    input = el("input", "flex:1;border:0;padding:12px;outline:none;font:inherit");
     input.placeholder = "Type a message…";
-    var send = el("button", "border:0;background:#1f6feb;color:#fff;padding:0 16px;cursor:pointer", "Send");
+    var send = el("button", "border:0;background:#1f6feb;color:#fff;padding:0 16px;cursor:pointer;font:inherit", "Send");
     bar.appendChild(input); bar.appendChild(send);
-    panel.appendChild(head); panel.appendChild(list); panel.appendChild(bar);
+    chatView.appendChild(list); chatView.appendChild(bar);
+
+    panel.appendChild(head); panel.appendChild(helpView); panel.appendChild(chatView);
     document.body.appendChild(btn); document.body.appendChild(panel);
-    btn.onclick = function () { panel.style.display = panel.style.display === "none" ? "flex" : "none"; };
+
+    btn.onclick = function () {
+      var open = panel.style.display === "none";
+      panel.style.display = open ? "flex" : "none";
+      if (open) { S.help ? showHelp() : startChat(); }
+    };
+    backBtn.onclick = showHelp;
+    chatCta.onclick = startChat;
     send.onclick = sendMsg;
     input.onkeydown = function (e) { if (e.key === "Enter") sendMsg(); };
+    var t;
+    search.oninput = function () { clearTimeout(t); t = setTimeout(function () { searchHelp(search.value); }, 200); };
   }
 
+  // ----- help -----
+  function showHelp() {
+    chatView.style.display = "none";
+    helpView.style.display = "flex";
+    backBtn.style.display = "none";
+    headTitle.textContent = "Help";
+    searchHelp(search.value);
+  }
+  function searchHelp(q) {
+    get("/api/public/v1/help/articles?limit=20" + (q ? "&q=" + encodeURIComponent(q) : "")).then(function (rows) {
+      results.innerHTML = "";
+      if (!rows || !rows.length) {
+        results.appendChild(el("div", "color:#656d76;padding:8px", q ? "No articles match your search." : "No help articles yet."));
+        return;
+      }
+      rows.forEach(function (a) {
+        var item = el("div", "padding:10px;border:1px solid #eee;border-radius:8px;margin-bottom:8px;cursor:pointer");
+        item.appendChild(el("div", "font-weight:600", a.title));
+        if (a.category) item.appendChild(el("div", "color:#656d76;font-size:12px;margin-top:2px", a.category));
+        item.onclick = function () { openArticle(a.slug); };
+        results.appendChild(item);
+      });
+    })["catch"](function () {
+      results.innerHTML = "";
+      results.appendChild(el("div", "color:#656d76;padding:8px", "Couldn't load help right now."));
+    });
+  }
+  function openArticle(slug) {
+    get("/api/public/v1/help/articles/" + encodeURIComponent(slug)).then(function (a) {
+      helpView.style.display = "flex";
+      chatView.style.display = "none";
+      backBtn.style.display = "inline";
+      headTitle.textContent = a.title;
+      results.innerHTML = "";
+      search.parentNode.style.display = "none";
+      var body = el("div", "white-space:pre-wrap;line-height:1.5;padding:4px 2px");
+      body.textContent = a.body;
+      results.appendChild(body);
+    })["catch"](function () {});
+  }
+
+  // ----- chat -----
   function render(m) {
-    if (S.seen[m.id]) return; S.seen[m.id] = 1;      // dedupe by id (SSE may replay)
+    if (S.seen[m.id]) return; S.seen[m.id] = 1;          // dedupe by id (SSE may replay)
     var mine = m.type === "incoming";
     var row = el("div", "max-width:80%;padding:8px 10px;border-radius:10px;" +
       (mine ? "align-self:flex-end;background:#1f6feb;color:#fff" : "align-self:flex-start;background:#f1f3f5;color:#111"), m.content);
     list.appendChild(row); list.scrollTop = list.scrollHeight;
   }
-
   function openStream() {
-    var url = S.base + "/api/public/v1/channels/" + encodeURIComponent(S.token) +
-      "/contacts/" + S.source + "/conversations/" + S.conv + "/stream?stream_token=" + encodeURIComponent(S.streamTok);
-    S.es = new EventSource(url);                        // auto-reconnect + Last-Event-ID resume
+    var url = S.base + churl("/" + S.source + "/conversations/" + S.conv + "/stream?stream_token=" + encodeURIComponent(S.streamTok));
+    S.es = new EventSource(url);                           // auto-reconnect + Last-Event-ID resume
     S.es.addEventListener("message.created", function (ev) {
       try { render(JSON.parse(ev.data)); } catch (e) {}
     });
   }
-
+  // Establish a chat session on demand (anonymous when the host hasn't called setUser and the
+  // channel allows it). Resolves once S.conv is ready.
+  function ensureChat() {
+    if (S.conv) return Promise.resolve();
+    return post(churl(), {}).then(function (r) {
+      S.source = r.source_id; S.streamTok = r.stream_token;
+      return post(churl("/" + S.source + "/conversations"), {});
+    }).then(function (c) { S.conv = c.id; openStream(); });
+  }
+  function startChat() {
+    search.parentNode.style.display = "";
+    ensureChat().then(function () {
+      helpView.style.display = "none";
+      chatView.style.display = "flex";
+      backBtn.style.display = "inline";
+      headTitle.textContent = "Chat";
+    })["catch"](function () {
+      results.innerHTML = "";
+      results.appendChild(el("div", "color:#656d76;padding:8px", "Please sign in on this site to start a chat."));
+    });
+  }
   function sendMsg() {
     var text = (input.value || "").trim();
     if (!text || !S.conv) return;
     input.value = "";
-    api("/api/public/v1/channels/" + encodeURIComponent(S.token) + "/contacts/" + S.source +
-      "/conversations/" + S.conv + "/messages", { content: text })["catch"](function () {});
+    post(churl("/" + S.source + "/conversations/" + S.conv + "/messages"), { content: text })["catch"](function () {});
   }
 
   window.type0 = {
     run: function (cfg) {
       S.base = (cfg.baseUrl || "").replace(/\/$/, "");
       S.token = cfg.channelToken || "";
+      if (cfg.help === false) S.help = false;
       if (document.body) ui(); else window.addEventListener("DOMContentLoaded", ui);
       window.dispatchEvent(new Event("type0:ready"));
     },
     setUser: function (identifier, attrs) {
       attrs = attrs || {};
-      api("/api/public/v1/channels/" + encodeURIComponent(S.token) + "/contacts", {
+      post(churl(), {
         identifier: identifier, name: attrs.name, email: attrs.email, identifier_hash: attrs.identifier_hash,
       }).then(function (r) {
         S.source = r.source_id; S.streamTok = r.stream_token;
-        return api("/api/public/v1/channels/" + encodeURIComponent(S.token) + "/contacts/" + S.source + "/conversations", {});
+        return post(churl("/" + S.source + "/conversations"), {});
       }).then(function (c) {
         S.conv = c.id;
         openStream();

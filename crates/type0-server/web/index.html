@@ -9,6 +9,10 @@
 <body>
 <header>
   <div class="brand">type0 <span class="muted">agent</span></div>
+  <nav class="viewnav">
+    <button id="nav-queue" class="active">Queue</button>
+    <button id="nav-kb">Help Center</button>
+  </nav>
   <div class="tokenbar">
     <span id="login">
       <input id="email" type="email" placeholder="email" autocomplete="username" />
@@ -20,7 +24,7 @@
     <span id="conn" class="muted"></span>
   </div>
 </header>
-<main>
+<main id="view-queue">
   <section id="queue">
     <div class="filters">
       <select id="f-product" title="Product / source">
@@ -72,6 +76,32 @@
       <div class="replybar">
         <input id="reply" placeholder="Reply to the contact…" autocomplete="off" />
         <button id="send">Send</button>
+      </div>
+    </div>
+  </section>
+</main>
+<main id="view-kb" hidden>
+  <section id="kb-list">
+    <div class="filters">
+      <input id="kb-search" placeholder="Search articles…" autocomplete="off" />
+      <button id="kb-new" title="New article">+ New</button>
+    </div>
+    <ul id="kb-items"></ul>
+  </section>
+  <section id="kb-editor">
+    <div id="kb-empty" class="muted" style="padding:16px">Select an article, or create a new one.</div>
+    <div id="kb-form" hidden>
+      <div class="kb-row"><input id="kb-title" placeholder="Title" /></div>
+      <div class="kb-row">
+        <input id="kb-slug" placeholder="slug (auto from title)" />
+        <input id="kb-category" placeholder="category (optional)" />
+        <label class="kb-pub"><input id="kb-published" type="checkbox" /> published</label>
+      </div>
+      <textarea id="kb-body" placeholder="Article body (plain text / Markdown)…"></textarea>
+      <div class="kb-actions">
+        <button id="kb-save">Save</button>
+        <button id="kb-delete" class="danger" hidden>Delete</button>
+        <span id="kb-status" class="muted"></span>
       </div>
     </div>
   </section>

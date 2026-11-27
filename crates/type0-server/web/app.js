@@ -198,7 +198,89 @@
   }
   function patch(body) { if (cur) api("PATCH", "/api/v1/conversations/" + cur, body).then(function (r) { if (r.ok) { setHead(r.data); loadQueue(); } }); }
 
+  // ---- help center (KB admin) ----
+  var kbCur = null; // id being edited, or null for a new article
+
+  function showView(name) {
+    $("view-queue").hidden = name !== "queue";
+    $("view-kb").hidden = name !== "kb";
+    $("nav-queue").className = name === "queue" ? "active" : "";
+    $("nav-kb").className = name === "kb" ? "active" : "";
+    if (name === "kb") loadArticles();
+  }
+  function loadArticles() {
+    var q = ($("kb-search").value || "").trim();
+    api("GET", "/api/v1/articles?include_drafts=true&limit=200" + (q ? "&q=" + encodeURIComponent(q) : "")).then(function (r) {
+      var ul = $("kb-items"); ul.innerHTML = "";
+      if (!r.ok) { ul.appendChild(Object.assign(document.createElement("li"), { textContent: r.status === 401 ? "sign in" : "error" })); return; }
+      (r.data || []).forEach(function (a) {
+        var li = document.createElement("li");
+        if (a.id === kbCur) li.className = "sel";
+        li.innerHTML = '<div class="row-top"><span>' + esc(a.title) + '</span>' +
+          '<span class="chip ' + (a.published ? "open" : "snoozed") + '">' + (a.published ? "live" : "draft") + "</span></div>" +
+          '<div class="row-sub">' + esc(a.slug) + (a.category ? " · " + esc(a.category) : "") + "</div>";
+        li.onclick = function () { openArticle(a.id); };
+        ul.appendChild(li);
+      });
+    });
+  }
+  function fillForm(a) {
+    $("kb-empty").hidden = true; $("kb-form").hidden = false;
+    $("kb-title").value = a.title || "";
+    $("kb-slug").value = a.slug || "";
+    $("kb-category").value = a.category || "";
+    $("kb-published").checked = !!a.published;
+    $("kb-body").value = a.body || "";
+    $("kb-delete").hidden = !a.id;
+    $("kb-status").textContent = "";
+  }
+  function openArticle(id) {
+    kbCur = id;
+    api("GET", "/api/v1/articles/" + id).then(function (r) { if (r.ok) { fillForm(r.data); loadArticles(); } });
+  }
+  function newArticle() {
+    kbCur = null;
+    fillForm({});
+    loadArticles();
+    $("kb-title").focus();
+  }
+  function saveArticle() {
+    var body = {
+      title: $("kb-title").value.trim(),
+      slug: $("kb-slug").value.trim(),
+      category: $("kb-category").value.trim(),
+      published: $("kb-published").checked,
+      body: $("kb-body").value,
+    };
+    if (!body.title) { $("kb-status").textContent = "title required"; return; }
+    $("kb-status").textContent = "saving…";
+    if (kbCur) {
+      api("PATCH", "/api/v1/articles/" + kbCur, body).then(function (r) {
+        $("kb-status").textContent = r.ok ? "saved" : (r.data && r.data.error && r.data.error.message) || "error";
+        if (r.ok) { fillForm(r.data); loadArticles(); }
+      });
+    } else {
+      api("POST", "/api/v1/articles", body).then(function (r) {
+        if (r.ok) { kbCur = r.data.id; fillForm(r.data); loadArticles(); $("kb-status").textContent = "created"; }
+        else { $("kb-status").textContent = (r.data && r.data.error && r.data.error.message) || "error"; }
+      });
+    }
+  }
+  function deleteArticle() {
+    if (!kbCur) return;
+    api("DELETE", "/api/v1/articles/" + kbCur).then(function (r) {
+      if (r.ok) { kbCur = null; $("kb-form").hidden = true; $("kb-empty").hidden = false; loadArticles(); }
+      else { $("kb-status").textContent = r.status === 403 ? "admin only" : "error"; }
+    });
+  }
+
   // ---- wiring ----
+  $("nav-queue").onclick = function () { showView("queue"); };
+  $("nav-kb").onclick = function () { showView("kb"); };
+  $("kb-new").onclick = newArticle;
+  $("kb-save").onclick = saveArticle;
+  $("kb-delete").onclick = deleteArticle;
+  (function () { var t; $("kb-search").oninput = function () { clearTimeout(t); t = setTimeout(loadArticles, 200); }; })();
   $("signin").onclick = signin;
   $("signout").onclick = signout;
   $("password").addEventListener("keydown", function (e) { if (e.key === "Enter") signin(); });
