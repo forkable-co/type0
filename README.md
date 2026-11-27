@@ -1,0 +1,48 @@
+# type0
+
+A lean, sovereign, self-hostable **helpdesk / support tool for the social sector**.
+
+> **Status: private, early design.** No license yet — all rights reserved until the non-profit /
+> fork model is decided. Not yet open source; not yet built.
+
+## Why
+
+Under-resourced organisations need a support tool they can run on a tiny box, keep their data inside,
+read the source of, and never hit a license wall on. Chatwoot is capable but heavy (Rails + Sidekiq +
+Postgres + Redis, ~4 GB, open-core with paywalled features). type0 aims for **one small Rust binary +
+one database** — Raspberry-Pi-deployable, offline-first, no lock-in.
+
+## Shape
+
+- **Standalone service.** Not welded to any host app. [care0](https://github.com/alex-poor/care-platform)
+  is the first integrator and reference adapter, not the owner.
+- **Portable by contract.** A stable, documented integration surface (embeddable widget + REST +
+  HMAC-signed webhooks + host-vouched identity) is the spine — hosts integrate the same way regardless
+  of internals.
+- **Configurable via seams, not forks.** Auth, AI triage, storage, tenancy, channels, routing and
+  branding are pluggable traits resolved from one config file.
+
+## Stack (decided)
+
+- **HTTP:** `axum` (tokio / tower / hyper).
+- **Storage:** `sqlx` with **SQLite *and* Postgres as first-class targets** — SQLite for a charity on a
+  $5 VPS, Postgres for a multi-tenant platform.
+- **AI triage:** optional, bring-your-own provider (OpenAI-compatible / Anthropic / local / off).
+- **Real-time:** transport TBD (SSE vs websockets — see `docs/design.md`).
+
+## Docs
+
+- [`docs/design.md`](docs/design.md) — full design: contract, seams, architecture, roadmap, open
+  questions.
+
+## Layout (planned)
+
+```
+type0-core      pure domain (tickets, messages, routing rules, state machine) — no I/O
+type0-server    axum HTTP host (thin binary over lib): REST, widget loader, webhook dispatch
+type0-store     Store trait + SQLite and Postgres impls (sqlx)
+type0-auth      AuthProvider adapters (HMAC-vouch, OIDC, API key, anon)
+type0-ai        TriageProvider trait + impls (optional)
+widget/         embeddable JS widget + loader (no framework)
+web/            agent dashboard SPA
+```

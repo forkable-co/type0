@@ -1,0 +1,20 @@
+# Rust
+/target
+**/*.rs.bk
+Cargo.lock.orig
+
+# Env / secrets
+.env
+.env.*
+!.env.example
+
+# SQLite dev databases
+*.sqlite
+*.sqlite3
+*.db
+
+# Editor / OS
+.DS_Store
+*.swp
+.idea/
+.vscode/
