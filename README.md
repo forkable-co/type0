@@ -60,8 +60,10 @@ TYPE0_SEED_AGENT="admin@example.org:choose-a-password:Alex Admin" cargo run -p t
 ```
 
 The `/api/v1` surface accepts either the service `TYPE0_API_TOKEN` (host backends, integrations) or an
-agent session token. Conversations are assigned via `PATCH /conversations/{id}` with `assignee_id`
-(a number to assign, `null` to unassign); the dashboard has **Assign to me** and a **Mine** filter.
+agent session token. Sessions are **sliding** (default 7-day TTL, `TYPE0_SESSION_TTL_SECS`, extended on
+use; expired ones swept hourly) and can be rotated with `POST /auth/refresh`. Conversations are
+assigned via `PATCH /conversations/{id}` with `assignee_id` (a number to assign, `null` to unassign);
+the dashboard has **Assign to me** and a **Mine** filter.
 
 **Teams + routing.** Group agents into **teams** (`/api/v1/teams`) and let type0 triage automatically:
 `TYPE0_ROUTING` is an ordered ruleset that routes a conversation to a team, raises its priority (P1
@@ -84,6 +86,7 @@ The dashboard shows a team chip per conversation, a team filter, and a per-conve
 
 Config (env): `TYPE0_BIND_ADDR`, `TYPE0_DATABASE_URL`, `TYPE0_API_TOKEN` (service Bearer for the
 Application API; unset = open, dev only), `TYPE0_SEED_AGENT` (`"email:password:Name"`, first admin),
+`TYPE0_SESSION_TTL_SECS` (agent session lifetime, default 604800),
 `TYPE0_CHANNELS` (`[{"token","hmac_secret","identity_required","label","product"}]`),
 `TYPE0_ROUTING` (`{auto_assign, default_team, rules:[{match,set}]}`),
 `TYPE0_WEBHOOKS` (`[{"url","secret","events":[...]}]`).

@@ -16,7 +16,38 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
+use std::sync::Arc;
 use type0_core::Agent;
+use type0_store::Store;
+
+/// Current unix time in seconds.
+fn now() -> i64 {
+    time::OffsetDateTime::now_utc().unix_timestamp()
+}
+
+/// A fresh opaque session token (256 bits from two v4 UUIDs).
+fn new_token() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+/// Background task: delete expired sessions hourly so the table doesn't grow without bound.
+pub(crate) fn spawn_session_cleanup(store: Arc<dyn Store>) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+        loop {
+            tick.tick().await;
+            match store.delete_expired_sessions(now()).await {
+                Ok(n) if n > 0 => tracing::info!("session cleanup: removed {n} expired"),
+                Ok(_) => {}
+                Err(e) => tracing::warn!("session cleanup failed: {e}"),
+            }
+        }
+    });
+}
 
 /// Who is making an authenticated request.
 #[derive(Clone)]
@@ -52,7 +83,17 @@ pub(crate) async fn resolve_caller(st: &AppState, bearer: Option<&str>) -> Optio
                     return Some(Caller::Service);
                 }
             }
-            st.store.session_agent(tok).await.ok().map(Caller::Agent)
+            match st.store.session_agent(tok).await {
+                Ok(agent) => {
+                    // Sliding expiry: each authenticated use extends the session.
+                    let _ = st
+                        .store
+                        .renew_session(tok, now() + st.session_ttl_secs)
+                        .await;
+                    Some(Caller::Agent(agent))
+                }
+                Err(_) => None,
+            }
         }
         None => st.api_token.is_none().then_some(Caller::Service),
     }
@@ -94,12 +135,33 @@ pub(crate) async fn login(
     if !type0_auth::verify_password(&b.password, &hash) {
         return Err(ApiError::unauthorized());
     }
-    let token = format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    );
-    st.store.create_session(&token, agent.id).await?;
+    let token = new_token();
+    st.store
+        .create_session(&token, agent.id, now() + st.session_ttl_secs)
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "token": token, "agent": agent })),
+    ))
+}
+
+/// `POST /auth/refresh` — rotate the current agent session: issue a new token with a fresh expiry and
+/// revoke the old one. Requires a valid (unexpired) agent session; the service token can't refresh.
+pub(crate) async fn refresh(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<impl IntoResponse> {
+    let old = bearer_token(&headers).ok_or_else(ApiError::unauthorized)?;
+    let agent = st
+        .store
+        .session_agent(&old)
+        .await
+        .map_err(|_| ApiError::unauthorized())?;
+    let token = new_token();
+    st.store
+        .create_session(&token, agent.id, now() + st.session_ttl_secs)
+        .await?;
+    let _ = st.store.delete_session(&old).await;
     Ok((
         StatusCode::CREATED,
         Json(json!({ "token": token, "agent": agent })),
