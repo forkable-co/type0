@@ -4,11 +4,23 @@
 //! Core domain logic never sees SQL. Queries are runtime (no compile-time `DATABASE_URL` needed).
 
 use async_trait::async_trait;
+use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use sqlx::Row;
 use std::str::FromStr;
+use std::sync::Arc;
 use time::OffsetDateTime;
 use type0_core::*;
+
+/// Connect and pick the backend from the URL scheme (`postgres://` ⇒ Postgres, else SQLite). Both are
+/// first-class; the wire contract is identical. Returns a trait object so the server is backend-blind.
+pub async fn connect(url: &str) -> Result<Arc<dyn Store>> {
+    if url.starts_with("postgres://") || url.starts_with("postgresql://") {
+        Ok(Arc::new(PgStore::connect(url).await?))
+    } else {
+        Ok(Arc::new(SqliteStore::connect(url).await?))
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -395,6 +407,294 @@ impl Store for SqliteStore {
     }
 }
 
+// ======================================================================================
+// Postgres backend — same contract, Postgres dialect (BIGSERIAL, $n placeholders).
+// ======================================================================================
+
+const SCHEMA_PG: &str = r#"
+CREATE TABLE IF NOT EXISTS contacts (
+  id BIGSERIAL PRIMARY KEY, identifier TEXT, name TEXT, email TEXT, created_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS conversations (
+  id BIGSERIAL PRIMARY KEY, channel TEXT NOT NULL, status TEXT NOT NULL, priority TEXT NOT NULL,
+  contact_id BIGINT NOT NULL, assignee_id BIGINT, team_id BIGINT, labels TEXT NOT NULL DEFAULT '[]',
+  created_at BIGINT NOT NULL, last_activity_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+  id BIGSERIAL PRIMARY KEY, conversation_id BIGINT NOT NULL, type TEXT NOT NULL, content TEXT NOT NULL,
+  private BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS contact_channels (
+  source_id TEXT PRIMARY KEY, stream_token TEXT NOT NULL, contact_id BIGINT NOT NULL,
+  channel_token TEXT NOT NULL, created_at BIGINT NOT NULL
+);
+"#;
+
+fn pg_conv_from_row(r: &PgRow) -> Result<Conversation> {
+    let status = Status::parse(r.get::<String, _>("status").as_str())
+        .ok_or_else(|| StoreError::Data("bad status".into()))?;
+    let priority = Priority::parse(r.get::<String, _>("priority").as_str())
+        .ok_or_else(|| StoreError::Data("bad priority".into()))?;
+    let labels: Vec<String> =
+        serde_json::from_str(&r.get::<String, _>("labels")).unwrap_or_default();
+    Ok(Conversation {
+        id: r.get("id"),
+        channel: r.get("channel"),
+        status,
+        priority,
+        contact_id: r.get("contact_id"),
+        assignee_id: r.get("assignee_id"),
+        team_id: r.get("team_id"),
+        labels,
+        created_at: ts(r.get("created_at"))?,
+        last_activity_at: ts(r.get("last_activity_at"))?,
+    })
+}
+
+fn pg_msg_from_row(r: &PgRow) -> Result<Message> {
+    let message_type = MessageType::parse(r.get::<String, _>("type").as_str())
+        .ok_or_else(|| StoreError::Data("bad message type".into()))?;
+    Ok(Message {
+        id: r.get("id"),
+        conversation_id: r.get("conversation_id"),
+        message_type,
+        content: r.get("content"),
+        private: r.get::<i64, _>("private") != 0,
+        created_at: ts(r.get("created_at"))?,
+    })
+}
+
+#[derive(Clone)]
+pub struct PgStore {
+    pool: PgPool,
+}
+
+impl PgStore {
+    pub async fn connect(url: &str) -> Result<Self> {
+        let pool = PgPoolOptions::new().max_connections(5).connect(url).await?;
+        sqlx::raw_sql(SCHEMA_PG).execute(&pool).await?;
+        Ok(Self { pool })
+    }
+}
+
+#[async_trait]
+impl Store for PgStore {
+    async fn create_contact(
+        &self,
+        identifier: Option<String>,
+        name: Option<String>,
+        email: Option<String>,
+    ) -> Result<Contact> {
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO contacts (identifier, name, email, created_at) VALUES ($1,$2,$3,$4) RETURNING id",
+        )
+        .bind(&identifier)
+        .bind(&name)
+        .bind(&email)
+        .bind(now())
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(Contact {
+            id,
+            identifier,
+            name,
+            email,
+        })
+    }
+
+    async fn get_contact(&self, id: i64) -> Result<Contact> {
+        let row = sqlx::query("SELECT id, identifier, name, email FROM contacts WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        Ok(Contact {
+            id: row.get("id"),
+            identifier: row.get("identifier"),
+            name: row.get("name"),
+            email: row.get("email"),
+        })
+    }
+
+    async fn create_conversation(&self, new: NewConversation) -> Result<Conversation> {
+        let n = now();
+        let priority = new.priority.unwrap_or(Priority::None);
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO conversations (channel, status, priority, contact_id, labels, created_at, last_activity_at)
+             VALUES ($1,$2,$3,$4,'[]',$5,$6) RETURNING id",
+        )
+        .bind(&new.channel)
+        .bind(Status::Pending.as_str())
+        .bind(priority.as_str())
+        .bind(new.contact_id)
+        .bind(n)
+        .bind(n)
+        .fetch_one(&self.pool)
+        .await?;
+        self.get_conversation(id).await
+    }
+
+    async fn get_conversation(&self, id: i64) -> Result<Conversation> {
+        let row = sqlx::query("SELECT * FROM conversations WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        pg_conv_from_row(&row)
+    }
+
+    async fn list_conversations(&self, filter: ConversationFilter) -> Result<Vec<Conversation>> {
+        let rows = sqlx::query(
+            "SELECT * FROM conversations
+             WHERE ($1::text IS NULL OR status = $1)
+               AND ($2::text IS NULL OR priority = $2)
+               AND ($3::bigint IS NULL OR assignee_id = $3)
+               AND ($4::text IS NULL OR labels LIKE $4)
+             ORDER BY last_activity_at DESC",
+        )
+        .bind(filter.status.map(|s| s.as_str().to_string()))
+        .bind(filter.priority.map(|p| p.as_str().to_string()))
+        .bind(filter.assignee_id)
+        .bind(filter.label.map(|l| format!("%\"{l}\"%")))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(pg_conv_from_row).collect()
+    }
+
+    async fn update_conversation(&self, id: i64, patch: ConversationPatch) -> Result<Conversation> {
+        self.get_conversation(id).await?;
+        if let Some(s) = patch.status {
+            sqlx::query(
+                "UPDATE conversations SET status = $1, last_activity_at = $2 WHERE id = $3",
+            )
+            .bind(s.as_str())
+            .bind(now())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        }
+        if let Some(p) = patch.priority {
+            sqlx::query("UPDATE conversations SET priority = $1 WHERE id = $2")
+                .bind(p.as_str())
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
+        if let Some(a) = patch.assignee_id {
+            sqlx::query("UPDATE conversations SET assignee_id = $1 WHERE id = $2")
+                .bind(a)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
+        if let Some(labels) = patch.labels {
+            let json = serde_json::to_string(&labels).unwrap_or_else(|_| "[]".into());
+            sqlx::query("UPDATE conversations SET labels = $1 WHERE id = $2")
+                .bind(json)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
+        self.get_conversation(id).await
+    }
+
+    async fn create_message(&self, conversation_id: i64, new: NewMessage) -> Result<Message> {
+        self.get_conversation(conversation_id).await?;
+        let n = now();
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO messages (conversation_id, type, content, private, created_at)
+             VALUES ($1,$2,$3,$4,$5) RETURNING id",
+        )
+        .bind(conversation_id)
+        .bind(new.message_type.as_str())
+        .bind(&new.content)
+        .bind(new.private as i64)
+        .bind(n)
+        .fetch_one(&self.pool)
+        .await?;
+        sqlx::query("UPDATE conversations SET last_activity_at = $1 WHERE id = $2")
+            .bind(n)
+            .bind(conversation_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(Message {
+            id,
+            conversation_id,
+            message_type: new.message_type,
+            content: new.content,
+            private: new.private,
+            created_at: ts(n)?,
+        })
+    }
+
+    async fn list_messages(&self, conversation_id: i64) -> Result<Vec<Message>> {
+        let rows = sqlx::query("SELECT * FROM messages WHERE conversation_id = $1 ORDER BY id ASC")
+            .bind(conversation_id)
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter().map(pg_msg_from_row).collect()
+    }
+
+    async fn messages_since(
+        &self,
+        conversation_id: i64,
+        after_id: i64,
+        limit: i64,
+    ) -> Result<Vec<Message>> {
+        let rows = sqlx::query(
+            "SELECT * FROM messages WHERE conversation_id = $1 AND id > $2 ORDER BY id ASC LIMIT $3",
+        )
+        .bind(conversation_id)
+        .bind(after_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(pg_msg_from_row).collect()
+    }
+
+    async fn create_contact_channel(
+        &self,
+        source_id: &str,
+        stream_token: &str,
+        contact_id: i64,
+        channel_token: &str,
+    ) -> Result<ContactChannel> {
+        sqlx::query(
+            "INSERT INTO contact_channels (source_id, stream_token, contact_id, channel_token, created_at)
+             VALUES ($1,$2,$3,$4,$5)",
+        )
+        .bind(source_id)
+        .bind(stream_token)
+        .bind(contact_id)
+        .bind(channel_token)
+        .bind(now())
+        .execute(&self.pool)
+        .await?;
+        Ok(ContactChannel {
+            source_id: source_id.to_string(),
+            stream_token: stream_token.to_string(),
+            contact_id,
+            channel_token: channel_token.to_string(),
+        })
+    }
+
+    async fn get_contact_channel(&self, source_id: &str) -> Result<ContactChannel> {
+        let row = sqlx::query(
+            "SELECT source_id, stream_token, contact_id, channel_token FROM contact_channels WHERE source_id = $1",
+        )
+        .bind(source_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+        Ok(ContactChannel {
+            source_id: row.get("source_id"),
+            stream_token: row.get("stream_token"),
+            contact_id: row.get("contact_id"),
+            channel_token: row.get("channel_token"),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -491,5 +791,97 @@ mod tests {
         assert!(s.messages_since(conv.id, 5, 100).await.unwrap().is_empty());
         // Limit is honoured.
         assert_eq!(s.messages_since(conv.id, 0, 2).await.unwrap().len(), 2);
+    }
+
+    // Runs only when TYPE0_TEST_PG points at a throwaway Postgres; otherwise skipped.
+    #[tokio::test]
+    async fn postgres_roundtrip_if_configured() {
+        let Ok(url) = std::env::var("TYPE0_TEST_PG") else {
+            eprintln!("skip postgres test: TYPE0_TEST_PG unset");
+            return;
+        };
+        let s = PgStore::connect(&url).await.unwrap();
+        let pool = PgPool::connect(&url).await.unwrap();
+        sqlx::raw_sql(
+            "TRUNCATE messages, conversations, contacts, contact_channels RESTART IDENTITY",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let c = s
+            .create_contact(Some("nurse.jane".into()), Some("Jane".into()), None)
+            .await
+            .unwrap();
+        let conv = s
+            .create_conversation(NewConversation {
+                channel: "web".into(),
+                contact_id: c.id,
+                priority: Some(Priority::Urgent),
+            })
+            .await
+            .unwrap();
+        assert_eq!(conv.status, Status::Pending);
+
+        for i in 0..3 {
+            s.create_message(
+                conv.id,
+                NewMessage {
+                    content: format!("m{i}"),
+                    message_type: MessageType::Incoming,
+                    private: false,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(s.list_messages(conv.id).await.unwrap().len(), 3);
+        assert_eq!(
+            s.messages_since(conv.id, 1, 100)
+                .await
+                .unwrap()
+                .iter()
+                .map(|m| m.id)
+                .collect::<Vec<_>>(),
+            vec![2, 3]
+        );
+
+        let open = s
+            .update_conversation(
+                conv.id,
+                ConversationPatch {
+                    status: Some(Status::Open),
+                    priority: Some(Priority::High),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(open.status, Status::Open);
+        assert_eq!(open.priority, Priority::High);
+
+        assert_eq!(
+            s.list_conversations(ConversationFilter {
+                status: Some(Status::Open),
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .len(),
+            1
+        );
+
+        let cc = s
+            .create_contact_channel("src-1", "stok-1", c.id, "ch_web")
+            .await
+            .unwrap();
+        assert_eq!(
+            s.get_contact_channel("src-1").await.unwrap().contact_id,
+            cc.contact_id
+        );
+        assert!(matches!(
+            s.get_conversation(9999).await,
+            Err(StoreError::NotFound)
+        ));
     }
 }

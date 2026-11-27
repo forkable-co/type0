@@ -418,8 +418,8 @@ impl Config {
 
 /// Boot the store and serve. Thin `main.rs` just calls this.
 pub async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
-    let store = type0_store::SqliteStore::connect(&cfg.database_url).await?;
-    let mut state = AppState::new(Arc::new(store));
+    let store = type0_store::connect(&cfg.database_url).await?;
+    let mut state = AppState::new(store);
     state.api_token = cfg.api_token.clone();
     state.channels = cfg.channels.clone();
     if state.api_token.is_none() {
