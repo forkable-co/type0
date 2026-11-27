@@ -5,6 +5,7 @@
   var token = localStorage.getItem("type0_token") || "";
   var me = null;         // the signed-in agent (null = service token / anonymous dev)
   var agents = {};       // agent id -> agent (for assignee names)
+  var teams = {};        // team id -> team (for team names)
   var cur = null;        // current conversation id
   var es = null;         // EventSource
   var seen = {};         // message ids rendered
@@ -19,6 +20,11 @@
     if (agentId == null) return "";
     var a = agents[agentId];
     return a ? a.name : "#" + agentId;
+  }
+  function teamName(teamId) {
+    if (teamId == null) return "";
+    var t = teams[teamId];
+    return t ? t.name : "#" + teamId;
   }
 
   function headers(json) {
@@ -73,6 +79,24 @@
       if (r.ok && Array.isArray(r.data)) r.data.forEach(function (a) { agents[a.id] = a; });
     });
   }
+  function loadTeams() {
+    return api("GET", "/api/v1/teams").then(function (r) {
+      teams = {};
+      var list = (r.ok && Array.isArray(r.data)) ? r.data : [];
+      list.forEach(function (t) { teams[t.id] = t; });
+      // Queue filter dropdown.
+      var ft = $("f-team"), keepF = ft.value;
+      ft.innerHTML = '<option value="">all teams</option>';
+      // Composer routing selector.
+      var ts = $("team-select"), keepT = ts.value;
+      ts.innerHTML = '<option value="">no team</option>';
+      list.forEach(function (t) {
+        var o1 = document.createElement("option"); o1.value = t.id; o1.textContent = t.name; ft.appendChild(o1);
+        var o2 = document.createElement("option"); o2.value = t.id; o2.textContent = t.name; ts.appendChild(o2);
+      });
+      ft.value = keepF; ts.value = keepT;
+    });
+  }
 
   // ---- channel directory (products this desk serves) ----
   function loadChannels() {
@@ -98,9 +122,10 @@
   // ---- queue ----
   function loadQueue() {
     var q = [];
-    var st = $("f-status").value, pr = $("f-priority").value;
+    var st = $("f-status").value, pr = $("f-priority").value, tm = $("f-team").value;
     if (st) q.push("status=" + st);
     if (pr) q.push("priority=" + pr);
+    if (tm) q.push("team_id=" + tm);
     api("GET", "/api/v1/conversations" + (q.length ? "?" + q.join("&") : "")).then(function (r) {
       if (!r.ok) { $("conn").textContent = r.status === 401 ? "sign in to view the queue" : "error"; return; }
       if (!token || me || r.status === 200) $("conn").textContent = $("conn").textContent === "error" ? "" : $("conn").textContent;
@@ -119,10 +144,11 @@
       var li = document.createElement("li");
       if (c.id === cur) li.className = "sel";
       var who = c.assignee_id != null ? ' <span class="who">@' + esc(nameOf(c.assignee_id)) + "</span>" : "";
+      var team = c.team_id != null ? ' <span class="chip team">' + esc(teamName(c.team_id)) + "</span>" : "";
       li.innerHTML =
         '<div class="row-top"><span>#' + c.id + " · " + esc((c.contact && (c.contact.name || c.contact.identifier)) || "contact") + "</span>" +
         '<span class="chip ' + c.priority + '">' + c.priority + "</span></div>" +
-        '<div class="row-sub"><span class="chip product">' + esc(productOf(c.channel)) + '</span> ' +
+        '<div class="row-sub"><span class="chip product">' + esc(productOf(c.channel)) + '</span>' + team + ' ' +
         '<span class="chip ' + c.status + '">' + c.status + "</span>" + who + " " + fmtTime(c.last_activity_at) + "</div>";
       li.onclick = function () { openConversation(c.id); };
       ul.appendChild(li);
@@ -140,10 +166,12 @@
   }
   function setHead(c) {
     var who = c.assignee_id != null ? '<span class="who">@' + esc(nameOf(c.assignee_id)) + "</span>" : '<span class="muted">unassigned</span>';
+    var team = c.team_id != null ? ' <span class="chip team">' + esc(teamName(c.team_id)) + "</span>" : "";
     $("thread-head").innerHTML =
       "<strong>#" + c.id + "</strong> " + esc((c.contact && (c.contact.name || c.contact.identifier)) || "") +
-      ' <span class="chip product">' + esc(productOf(c.channel)) + '</span>' +
+      ' <span class="chip product">' + esc(productOf(c.channel)) + '</span>' + team +
       ' <span class="chip ' + c.status + '">' + c.status + '</span> <span class="chip ' + c.priority + '">' + c.priority + "</span> " + who;
+    $("team-select").value = c.team_id != null ? String(c.team_id) : "";
   }
   function openConversation(id) {
     cur = id; seen = {};
@@ -179,6 +207,11 @@
   $("f-status").onchange = loadQueue;
   $("f-priority").onchange = loadQueue;
   $("f-assignee").onchange = loadQueue;
+  $("f-team").onchange = loadQueue;
+  $("team-select").onchange = function () {
+    var v = $("team-select").value;
+    patch({ team_id: v ? parseInt(v, 10) : null });
+  };
   $("send").onclick = send;
   $("reply").addEventListener("keydown", function (e) { if (e.key === "Enter") send(); });
   $("assignme").onclick = function () { if (me) patch({ assignee_id: me.id }); };
@@ -189,7 +222,7 @@
 
   // Load identity + directories, then the queue. Re-run after sign-in.
   function start() {
-    loadMe().then(loadAgents).then(loadChannels).then(loadQueue);
+    loadMe().then(loadAgents).then(loadTeams).then(loadChannels).then(loadQueue);
   }
   renderWhoami();
   start();

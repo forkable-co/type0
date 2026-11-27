@@ -25,8 +25,10 @@ use type0_store::{Store, StoreError};
 
 mod auth;
 mod public;
+mod routing;
 mod webhook;
 pub use auth::Caller;
+pub use routing::RoutingConfig;
 pub use webhook::WebhookSubscription;
 
 use axum::http::header::AUTHORIZATION;
@@ -93,6 +95,8 @@ pub struct AppState {
     pub api_token: Option<String>,
     /// Widget channels, keyed by public token.
     pub channels: Vec<Channel>,
+    /// Rule-based routing & triage config (from `TYPE0_ROUTING`).
+    pub routing: RoutingConfig,
 }
 
 impl AppState {
@@ -103,6 +107,7 @@ impl AppState {
             bus,
             api_token: None,
             channels: Vec::new(),
+            routing: RoutingConfig::default(),
         }
     }
 
@@ -195,6 +200,15 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/me", get(auth::me))
         .route("/agents", get(auth::list_agents).post(auth::create_agent))
+        .route("/teams", get(list_teams).post(create_team))
+        .route(
+            "/teams/{id}/members",
+            get(list_team_members).post(add_team_member),
+        )
+        .route(
+            "/teams/{id}/members/{agent_id}",
+            axum::routing::delete(remove_team_member),
+        )
         .route("/channels", get(list_channels))
         .route("/contacts", axum::routing::post(create_contact))
         .route("/contacts/{id}", get(get_contact))
@@ -294,6 +308,83 @@ struct NewContactBody {
 /// conversation with its product and offer a per-source filter. Secret-free.
 async fn list_channels(State(st): State<AppState>) -> impl IntoResponse {
     Json(st.channel_directory())
+}
+
+async fn list_teams(State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
+    Ok(Json(st.store.list_teams().await?))
+}
+
+#[derive(Deserialize)]
+struct NewTeamBody {
+    name: String,
+}
+
+async fn create_team(
+    State(st): State<AppState>,
+    axum::Extension(caller): axum::Extension<Caller>,
+    Json(b): Json<NewTeamBody>,
+) -> ApiResult<impl IntoResponse> {
+    require_admin(&caller)?;
+    if st.store.get_team_by_name(&b.name).await.is_ok() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            "a team with that name already exists",
+        ));
+    }
+    Ok((
+        StatusCode::CREATED,
+        Json(st.store.create_team(&b.name).await?),
+    ))
+}
+
+async fn list_team_members(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+) -> ApiResult<impl IntoResponse> {
+    st.store.get_team(id).await?; // 404 if the team is unknown
+    Ok(Json(st.store.list_team_members(id).await?))
+}
+
+#[derive(Deserialize)]
+struct TeamMemberBody {
+    agent_id: i64,
+}
+
+async fn add_team_member(
+    State(st): State<AppState>,
+    axum::Extension(caller): axum::Extension<Caller>,
+    Path(id): Path<i64>,
+    Json(b): Json<TeamMemberBody>,
+) -> ApiResult<impl IntoResponse> {
+    require_admin(&caller)?;
+    st.store.get_team(id).await?;
+    st.store.get_agent(b.agent_id).await?; // 404 if agent unknown
+    st.store.add_team_member(id, b.agent_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_team_member(
+    State(st): State<AppState>,
+    axum::Extension(caller): axum::Extension<Caller>,
+    Path((id, agent_id)): Path<(i64, i64)>,
+) -> ApiResult<impl IntoResponse> {
+    require_admin(&caller)?;
+    st.store.remove_team_member(id, agent_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Gate a mutation to an admin agent or the service token.
+fn require_admin(caller: &Caller) -> ApiResult<()> {
+    if caller.is_admin() {
+        Ok(())
+    } else {
+        Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "admin or service token required",
+        ))
+    }
 }
 
 async fn create_contact(
@@ -481,6 +572,8 @@ pub struct Config {
     pub webhooks: Vec<WebhookSubscription>,
     /// Widget channels. From `TYPE0_CHANNELS` JSON.
     pub channels: Vec<Channel>,
+    /// Rule-based routing & triage. From `TYPE0_ROUTING` JSON.
+    pub routing: RoutingConfig,
     /// Optional first-admin bootstrap, `"email:password:Name"` (`TYPE0_SEED_AGENT`). Created as an
     /// `admin` on boot if that email has no agent yet; otherwise ignored.
     pub seed_agent: Option<(String, String, String)>,
@@ -522,6 +615,9 @@ impl Config {
                 .ok()
                 .and_then(|j| serde_json::from_str(&j).ok())
                 .unwrap_or_default(),
+            routing: std::env::var("TYPE0_ROUTING")
+                .map(|j| routing::parse(&j))
+                .unwrap_or_default(),
             seed_agent: std::env::var("TYPE0_SEED_AGENT")
                 .ok()
                 .as_deref()
@@ -536,6 +632,7 @@ pub async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     let mut state = AppState::new(store);
     state.api_token = cfg.api_token.clone();
     state.channels = cfg.channels.clone();
+    state.routing = cfg.routing.clone();
     if state.api_token.is_none() {
         tracing::warn!("TYPE0_API_TOKEN unset — Application API is unauthenticated (dev mode)");
     }
@@ -833,5 +930,112 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         assert!(json_body(res).await["assignee_id"].is_null());
+    }
+
+    #[tokio::test]
+    async fn routing_triages_incoming_message() {
+        let store = type0_store::SqliteStore::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        // A team with one active member.
+        let hash = type0_auth::hash_password("pw").unwrap();
+        let ann = store
+            .create_agent("ann@desk.test", "Ann", &hash, "agent")
+            .await
+            .unwrap();
+        let billing = store.create_team("billing").await.unwrap();
+        store.add_team_member(billing.id, ann.id).await.unwrap();
+
+        let mut state = AppState::new(Arc::new(store));
+        state.channels = vec![Channel {
+            token: "ch_care0".into(),
+            hmac_secret: String::new(),
+            identity_required: false,
+            label: None,
+            product: Some("care0".into()),
+        }];
+        // A keyword rule: "refund" ⇒ billing team + urgent (P1), with auto-assign on.
+        state.routing = routing::parse(
+            r#"{"auto_assign":true,"rules":[
+                 {"match":{"any_keyword":["refund","chargeback"]},"set":{"team":"billing","priority":"urgent"}}
+               ]}"#,
+        );
+        let app = router(state);
+
+        let post = |uri: String, body: &str| {
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        // Public: contact → conversation → incoming message mentioning a refund.
+        let res = app
+            .clone()
+            .oneshot(post(
+                "/api/public/v1/channels/ch_care0/contacts".into(),
+                r#"{"name":"U"}"#,
+            ))
+            .await
+            .unwrap();
+        let src = json_body(res).await["source_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let res = app
+            .clone()
+            .oneshot(post(
+                format!("/api/public/v1/channels/ch_care0/contacts/{src}/conversations"),
+                "",
+            ))
+            .await
+            .unwrap();
+        let cid = json_body(res).await["id"].as_i64().unwrap();
+
+        // Before the keyword arrives: untriaged (no team/assignee, priority none).
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/conversations/{cid}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let before = json_body(res).await;
+        assert!(before["team_id"].is_null());
+        assert_eq!(before["priority"], "none");
+
+        let res = app
+            .clone()
+            .oneshot(post(
+                format!(
+                    "/api/public/v1/channels/ch_care0/contacts/{src}/conversations/{cid}/messages"
+                ),
+                r#"{"content":"I need a REFUND on my last invoice"}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+
+        // After: routed to billing, raised to urgent, auto-assigned to Ann, opened.
+        let res = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/conversations/{cid}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let after = json_body(res).await;
+        assert_eq!(after["team_id"], billing.id);
+        assert_eq!(after["priority"], "urgent");
+        assert_eq!(after["assignee_id"], ann.id);
+        assert_eq!(after["status"], "open");
     }
 }

@@ -150,8 +150,8 @@ Base: `/api/v1`. `Authorization: Bearer <api_token>`. Multi-tenant deployments s
 | `GET` | `/contacts/{id}` | fetch |
 | `POST` | `/conversations` | open a conversation (`contact_id` or `source_id`, `channel`) |
 | `GET` | `/conversations/{id}` | fetch (incl. messages) |
-| `GET` | `/conversations?status=&priority=&assignee_id=&label=&channel=&page=` | **the queue** — filter/list; `channel=<token>` scopes to one tap |
-| `PATCH` | `/conversations/{id}` | set `status` / `priority` / `assignee_id` / `labels`. `assignee_id` is tri-state: **absent** = leave; `null` = **unassign**; a number = **assign** to that agent (e.g. self-assign with your own id) |
+| `GET` | `/conversations?status=&priority=&assignee_id=&label=&channel=&team_id=&page=` | **the queue** — filter/list; `channel=<token>` scopes to one tap, `team_id=<id>` to one team |
+| `PATCH` | `/conversations/{id}` | set `status` / `priority` / `assignee_id` / `team_id` / `labels`. `assignee_id` and `team_id` are tri-state: **absent** = leave; `null` = **clear**; a number = **set** (self-assign with your own id; route to a team) |
 | `POST` | `/conversations/{id}/messages` | post `outgoing` (agent/bot) or `private` note |
 | `GET` | `/conversations/{id}/messages?since=<id>&limit=<n>` | history / reconnect backfill (cursor by message id) |
 | `GET` | `/agents` · `/teams` · `/labels` | directory |
@@ -234,6 +234,43 @@ runs its own triage (e.g. an LLM) and either:
 
 type0 only forwards `type:"incoming"` messages to the triage endpoint (never its own `outgoing`),
 preventing reply loops.
+
+### 9.1 Routing & teams (built-in triage)
+
+Besides the external hook, type0 has a built-in, config-driven router (`TYPE0_ROUTING`). It runs
+**inline** when a conversation is created and on each incoming message, as *initial triage*: it only
+fills fields that are still unset, so it never overrides an agent's (or an earlier rule's) decision,
+and re-running it is a no-op once triaged.
+
+```jsonc
+{
+  "auto_assign": true,                 // assign to the least-loaded active member of the routed team
+  "default_team": "tier1",             // fallback once a message arrives and no rule named a team
+  "rules": [                           // evaluated in order; first rule to set a field wins that field
+    { "match": { "any_keyword": ["down","outage","urgent"] },
+      "set":   { "priority": "urgent", "team": "tier1" } },         // P1 identification
+    { "match": { "product": "care0", "any_keyword": ["billing","invoice","refund"] },
+      "set":   { "team": "billing" } },
+    { "match": { "channel": "ch_kotahi" }, "set": { "team": "editorial" } }
+  ]
+}
+```
+
+- **`match`** — all present conditions must hold: `product`, `channel` (exact), `any_keyword`
+  (case-insensitive substring; a keyword rule can't match the conversation-creation event, which has
+  no text). **`set`** — `team` (by name) and/or `priority`.
+- **Teams** are groups of agents (`/api/v1/teams`, membership below). A conversation carries a
+  `team_id`; set it by rule, or by hand with `PATCH /conversations/{id} { "team_id": <id|null> }`.
+- **`auto_assign`** picks the team member with the fewest non-resolved conversations (ties by id) and
+  sets `status:"open"`. A team with no active members routes but stays unassigned.
+
+**Team endpoints** (mutations require an admin agent or the service token):
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET`/`POST` | `/api/v1/teams` | list / create (`{name}`, `409` on duplicate) |
+| `GET`/`POST` | `/api/v1/teams/{id}/members` | list members / add (`{agent_id}`) |
+| `DELETE` | `/api/v1/teams/{id}/members/{agent_id}` | remove a member |
 
 ## 10. Errors
 

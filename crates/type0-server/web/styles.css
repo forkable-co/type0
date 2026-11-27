@@ -25,6 +25,7 @@ main { flex: 1; display: flex; min-height: 0; }
 .chip.pending { color: var(--warn); } .chip.open { color: var(--accent); }
 .chip.resolved { color: var(--ok); } .chip.snoozed { color: var(--muted); }
 .chip.product { color: #d2a8ff; border-color: #3d2b56; background: #211633; font-weight: 600; }
+.chip.team { color: #7ee787; border-color: #2b4a30; background: #132a16; }
 .who { color: #58a6ff; font-size: 12px; }
 .statusbtns .spacer { flex: 1; }
 button:disabled { opacity: 0.4; cursor: not-allowed; filter: none; }

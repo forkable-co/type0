@@ -46,6 +46,9 @@
         <option value="mine">mine</option>
         <option value="unassigned">unassigned</option>
       </select>
+      <select id="f-team" title="Team">
+        <option value="">all teams</option>
+      </select>
       <button id="refresh" title="Refresh">↻</button>
     </div>
     <ul id="list"></ul>
@@ -60,6 +63,9 @@
         <button data-status="resolved">Resolve</button>
         <button data-priority="urgent" class="urgent">P1</button>
         <span class="spacer"></span>
+        <select id="team-select" title="Route to team">
+          <option value="">no team</option>
+        </select>
         <button id="assignme">Assign to me</button>
         <button id="unassign">Unassign</button>
       </div>
