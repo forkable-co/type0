@@ -99,6 +99,9 @@ pub trait Store: Send + Sync + 'static {
     /// number removed.
     async fn delete_expired_sessions(&self, now: i64) -> Result<u64>;
 
+    /// Aggregate desk metrics; `since` (unix secs) bounds the windowed counts/averages.
+    async fn metrics(&self, since: i64) -> Result<Metrics>;
+
     // ---- channels (runtime-managed widget taps) ----
     /// Insert a channel. Fails if the token already exists.
     async fn create_channel(&self, channel: &Channel) -> Result<Channel>;
@@ -334,6 +337,57 @@ fn clamp_limit(limit: Option<i64>) -> i64 {
     limit.unwrap_or(200).clamp(1, 1000)
 }
 
+// --- metrics row helpers (parameterless aggregate queries) ---
+async fn sqlite_counts(pool: &SqlitePool, sql: &str) -> Result<Vec<Count>> {
+    let rows = sqlx::query(sql).fetch_all(pool).await?;
+    Ok(rows
+        .iter()
+        .map(|r| Count {
+            key: r.get::<Option<String>, _>(0).unwrap_or_default(),
+            count: r.get(1),
+        })
+        .collect())
+}
+async fn sqlite_idcounts(pool: &SqlitePool, sql: &str) -> Result<Vec<IdCount>> {
+    let rows = sqlx::query(sql).fetch_all(pool).await?;
+    Ok(rows
+        .iter()
+        .map(|r| IdCount {
+            id: r.get::<Option<i64>, _>(0),
+            count: r.get(1),
+        })
+        .collect())
+}
+async fn pg_counts(pool: &PgPool, sql: &str) -> Result<Vec<Count>> {
+    let rows = sqlx::query(sql).fetch_all(pool).await?;
+    Ok(rows
+        .iter()
+        .map(|r| Count {
+            key: r.get::<Option<String>, _>(0).unwrap_or_default(),
+            count: r.get(1),
+        })
+        .collect())
+}
+async fn pg_idcounts(pool: &PgPool, sql: &str) -> Result<Vec<IdCount>> {
+    let rows = sqlx::query(sql).fetch_all(pool).await?;
+    Ok(rows
+        .iter()
+        .map(|r| IdCount {
+            id: r.get::<Option<i64>, _>(0),
+            count: r.get(1),
+        })
+        .collect())
+}
+
+/// Pick a message-type count out of a `(type, count)` breakdown.
+fn msg_count(counts: &[Count], kind: &str) -> i64 {
+    counts
+        .iter()
+        .find(|c| c.key == kind)
+        .map(|c| c.count)
+        .unwrap_or(0)
+}
+
 fn conv_from_row(r: &sqlx::sqlite::SqliteRow) -> Result<Conversation> {
     let status = Status::parse(r.get::<String, _>("status").as_str())
         .ok_or_else(|| StoreError::Data("bad status".into()))?;
@@ -560,6 +614,68 @@ impl Store for SqliteStore {
         q = q.bind(clamp_limit(filter.limit));
         let rows = q.fetch_all(&self.pool).await?;
         rows.iter().map(conv_from_row).collect()
+    }
+
+    async fn metrics(&self, since: i64) -> Result<Metrics> {
+        let p = &self.pool;
+        let msgs = sqlite_counts(p, "SELECT type, COUNT(*) FROM messages GROUP BY type").await?;
+        let afr: Option<f64> = sqlx::query_scalar(
+            "SELECT AVG(fr) FROM (
+               SELECT (SELECT MIN(m.created_at) FROM messages m
+                       WHERE m.conversation_id = c.id AND m.type = 'outgoing') - c.created_at AS fr
+               FROM conversations c) t WHERE t.fr IS NOT NULL",
+        )
+        .fetch_one(p)
+        .await?;
+        let ares: Option<f64> = sqlx::query_scalar(
+            "SELECT AVG(last_activity_at - created_at) FROM conversations WHERE status = 'resolved'",
+        )
+        .fetch_one(p)
+        .await?;
+        let created: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM conversations WHERE created_at >= ?")
+                .bind(since)
+                .fetch_one(p)
+                .await?;
+        let resolved: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM conversations WHERE status = 'resolved' AND last_activity_at >= ?",
+        )
+        .bind(since)
+        .fetch_one(p)
+        .await?;
+        Ok(Metrics {
+            window_days: 0, // filled by the caller
+            open: sqlx::query_scalar("SELECT COUNT(*) FROM conversations WHERE status != 'resolved'")
+                .fetch_one(p)
+                .await?,
+            by_status: sqlite_counts(p, "SELECT status, COUNT(*) FROM conversations GROUP BY status")
+                .await?,
+            by_priority: sqlite_counts(
+                p,
+                "SELECT priority, COUNT(*) FROM conversations GROUP BY priority",
+            )
+            .await?,
+            by_channel: sqlite_counts(
+                p,
+                "SELECT channel, COUNT(*) FROM conversations GROUP BY channel ORDER BY 2 DESC",
+            )
+            .await?,
+            by_team: sqlite_idcounts(p, "SELECT team_id, COUNT(*) FROM conversations GROUP BY team_id")
+                .await?,
+            open_per_agent: sqlite_idcounts(
+                p,
+                "SELECT assignee_id, COUNT(*) FROM conversations
+                 WHERE status != 'resolved' AND assignee_id IS NOT NULL GROUP BY assignee_id ORDER BY 2 DESC",
+            )
+            .await?,
+            created,
+            resolved,
+            avg_first_response_secs: afr.map(|f| f as i64),
+            avg_resolution_secs: ares.map(|f| f as i64),
+            messages_incoming: msg_count(&msgs, "incoming"),
+            messages_outgoing: msg_count(&msgs, "outgoing"),
+            messages_activity: msg_count(&msgs, "activity"),
+        })
     }
 
     async fn update_conversation(&self, id: i64, patch: ConversationPatch) -> Result<Conversation> {
@@ -1370,6 +1486,69 @@ impl Store for PgStore {
         .fetch_all(&self.pool)
         .await?;
         rows.iter().map(pg_conv_from_row).collect()
+    }
+
+    async fn metrics(&self, since: i64) -> Result<Metrics> {
+        let p = &self.pool;
+        let msgs = pg_counts(p, "SELECT type, COUNT(*) FROM messages GROUP BY type").await?;
+        // AVG over bigint is `numeric` in Postgres — cast to double so sqlx can decode it as f64.
+        let afr: Option<f64> = sqlx::query_scalar(
+            "SELECT CAST(AVG(t.fr) AS double precision) FROM (
+               SELECT (SELECT MIN(m.created_at) FROM messages m
+                       WHERE m.conversation_id = c.id AND m.type = 'outgoing') - c.created_at AS fr
+               FROM conversations c) t WHERE t.fr IS NOT NULL",
+        )
+        .fetch_one(p)
+        .await?;
+        let ares: Option<f64> = sqlx::query_scalar(
+            "SELECT CAST(AVG(last_activity_at - created_at) AS double precision) FROM conversations WHERE status = 'resolved'",
+        )
+        .fetch_one(p)
+        .await?;
+        let created: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM conversations WHERE created_at >= $1")
+                .bind(since)
+                .fetch_one(p)
+                .await?;
+        let resolved: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM conversations WHERE status = 'resolved' AND last_activity_at >= $1",
+        )
+        .bind(since)
+        .fetch_one(p)
+        .await?;
+        Ok(Metrics {
+            window_days: 0,
+            open: sqlx::query_scalar("SELECT COUNT(*) FROM conversations WHERE status != 'resolved'")
+                .fetch_one(p)
+                .await?,
+            by_status: pg_counts(p, "SELECT status, COUNT(*) FROM conversations GROUP BY status")
+                .await?,
+            by_priority: pg_counts(
+                p,
+                "SELECT priority, COUNT(*) FROM conversations GROUP BY priority",
+            )
+            .await?,
+            by_channel: pg_counts(
+                p,
+                "SELECT channel, COUNT(*) FROM conversations GROUP BY channel ORDER BY 2 DESC",
+            )
+            .await?,
+            by_team: pg_idcounts(p, "SELECT team_id, COUNT(*) FROM conversations GROUP BY team_id")
+                .await?,
+            open_per_agent: pg_idcounts(
+                p,
+                "SELECT assignee_id, COUNT(*) FROM conversations
+                 WHERE status != 'resolved' AND assignee_id IS NOT NULL GROUP BY assignee_id ORDER BY 2 DESC",
+            )
+            .await?,
+            created,
+            resolved,
+            avg_first_response_secs: afr.map(|f| f as i64),
+            avg_resolution_secs: ares.map(|f| f as i64),
+            messages_incoming: msg_count(&msgs, "incoming"),
+            messages_outgoing: msg_count(&msgs, "outgoing"),
+            messages_activity: msg_count(&msgs, "activity"),
+        })
     }
 
     async fn update_conversation(&self, id: i64, patch: ConversationPatch) -> Result<Conversation> {
@@ -2191,6 +2370,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn metrics_aggregate() {
+        let s = SqliteStore::connect("sqlite::memory:").await.unwrap();
+        let c = s
+            .create_contact(Some("jane".into()), Some("Jane".into()), None)
+            .await
+            .unwrap();
+        let mk = |ch: &'static str| {
+            let s = &s;
+            let cid = c.id;
+            async move {
+                s.create_conversation(NewConversation {
+                    channel: ch.into(),
+                    contact_id: cid,
+                    priority: None,
+                })
+                .await
+                .unwrap()
+            }
+        };
+        let c1 = mk("web").await;
+        let _c2 = mk("web").await;
+        let c3 = mk("email").await;
+        // c1 gets an agent reply (first response); c3 is resolved.
+        s.create_message(
+            c1.id,
+            NewMessage {
+                content: "hi".into(),
+                message_type: MessageType::Outgoing,
+                private: false,
+            },
+        )
+        .await
+        .unwrap();
+        s.update_conversation(
+            c3.id,
+            ConversationPatch {
+                status: Some(Status::Resolved),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let m = s.metrics(0).await.unwrap();
+        assert_eq!(m.open, 2, "c1 + c2 open; c3 resolved");
+        assert_eq!(m.created, 3);
+        assert_eq!(m.resolved, 1);
+        assert_eq!(m.messages_outgoing, 1);
+        assert_eq!(m.by_channel.iter().map(|x| x.count).sum::<i64>(), 3);
+        assert!(m
+            .by_status
+            .iter()
+            .any(|x| x.key == "resolved" && x.count == 1));
+        assert!(m.avg_first_response_secs.is_some());
+        assert!(m.avg_resolution_secs.is_some());
+    }
+
+    #[tokio::test]
     async fn channel_crud() {
         let s = SqliteStore::connect("sqlite::memory:").await.unwrap();
         let c = s
@@ -2573,5 +2810,10 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+
+        // ---- metrics (Postgres dialect: GROUP BY + AVG + subquery) ----
+        let m = s.metrics(0).await.unwrap();
+        assert!(m.by_status.iter().map(|x| x.count).sum::<i64>() >= 1);
+        assert!(m.resolved >= 1); // econv was resolved above
     }
 }

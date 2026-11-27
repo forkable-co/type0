@@ -384,3 +384,29 @@ POST /api/v1/intake/email        (Bearer service token / admin)
 with `include_outgoing: true`, receives the agent's `outgoing` message, fetches the conversation for
 the recipient (`conversation.contact.email`), and sends. type0 does not send mail itself; native SMTP
 is a possible future module.
+
+## 15. Reporting / metrics
+
+`GET /api/v1/metrics?days=<n>` (any authenticated caller; `days` clamped 1–365, default 30) returns a
+desk snapshot. Breakdown counts (`by_*`, `open`, message totals) are over **all** conversations;
+`created` / `resolved` and the averages are over the trailing `days` window.
+
+```jsonc
+{
+  "window_days": 30,
+  "open": 42,                         // non-resolved right now
+  "by_status":   [{ "key": "open", "count": 30 }, …],
+  "by_priority": [{ "key": "urgent", "count": 3 }, …],
+  "by_channel":  [{ "key": "ch_web", "count": 120 }, …],   // key = channel token
+  "by_team":        [{ "id": 2, "count": 18 }, { "id": null, "count": 5 }],   // id null = no team
+  "open_per_agent": [{ "id": 3, "count": 7 }, …],          // workload
+  "created": 86, "resolved": 71,
+  "avg_first_response_secs": 540,     // creation → first outgoing (agent) message; null if none
+  "avg_resolution_secs": 10800,       // creation → resolution (approx: last activity on resolved)
+  "messages_incoming": 310, "messages_outgoing": 240, "messages_activity": 55
+}
+```
+
+Times are seconds and **approximate** (resolution uses last-activity on resolved conversations, as
+type0 doesn't yet store a resolved-at timestamp). Medians and true deflection rate (help-center
+searches vs. conversations) are future refinements.

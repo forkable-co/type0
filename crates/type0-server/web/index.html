@@ -11,6 +11,7 @@
   <div class="brand">type0 <span class="muted">agent</span></div>
   <nav class="viewnav">
     <button id="nav-queue" class="active">Queue</button>
+    <button id="nav-overview">Overview</button>
     <button id="nav-kb">Help Center</button>
     <button id="nav-channels">Channels</button>
   </nav>
@@ -79,6 +80,20 @@
         <button id="send">Send</button>
       </div>
     </div>
+  </section>
+</main>
+<main id="view-overview" hidden>
+  <section id="overview">
+    <div class="ov-head">
+      <h2>Desk overview</h2>
+      <select id="ov-days">
+        <option value="7">last 7 days</option>
+        <option value="30" selected>last 30 days</option>
+        <option value="90">last 90 days</option>
+      </select>
+    </div>
+    <div id="ov-tiles" class="ov-tiles"></div>
+    <div id="ov-breakdowns" class="ov-breakdowns"></div>
   </section>
 </main>
 <main id="view-kb" hidden>
