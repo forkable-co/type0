@@ -119,6 +119,9 @@ pub trait Store: Send + Sync + 'static {
     ) -> Result<Vec<(i64, String)>>;
     /// Record that an SLA breach alert was sent for a conversation (so it isn't re-alerted).
     async fn mark_sla_notified(&self, conversation_id: i64, kind: &str) -> Result<()>;
+    /// Store a customer-satisfaction rating (1–5) + optional comment on a conversation.
+    async fn set_csat(&self, conversation_id: i64, score: i64, comment: Option<&str>)
+        -> Result<()>;
 
     // ---- channels (runtime-managed widget taps) ----
     /// Insert a channel. Fails if the token already exists.
@@ -287,6 +290,12 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         "ALTER TABLE conversations ADD COLUMN response_breach_notified INTEGER;
          ALTER TABLE conversations ADD COLUMN resolution_breach_notified INTEGER;",
     ),
+    (
+        6,
+        "ALTER TABLE conversations ADD COLUMN csat_score INTEGER;
+         ALTER TABLE conversations ADD COLUMN csat_comment TEXT;
+         ALTER TABLE conversations ADD COLUMN csat_at INTEGER;",
+    ),
 ];
 
 /// Ordered Postgres migrations (see [`SQLITE_MIGRATIONS`]).
@@ -313,6 +322,12 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
         5,
         "ALTER TABLE conversations ADD COLUMN response_breach_notified BIGINT;
          ALTER TABLE conversations ADD COLUMN resolution_breach_notified BIGINT;",
+    ),
+    (
+        6,
+        "ALTER TABLE conversations ADD COLUMN csat_score BIGINT;
+         ALTER TABLE conversations ADD COLUMN csat_comment TEXT;
+         ALTER TABLE conversations ADD COLUMN csat_at BIGINT;",
     ),
 ];
 
@@ -467,6 +482,8 @@ fn conv_from_row(r: &sqlx::sqlite::SqliteRow) -> Result<Conversation> {
         }),
         first_response_at: ts_opt(r.get("first_response_at"))?,
         resolved_at: ts_opt(r.get("resolved_at"))?,
+        csat_score: r.get("csat_score"),
+        csat_comment: r.get("csat_comment"),
         created_at: ts(r.get("created_at"))?,
         last_activity_at: ts(r.get("last_activity_at"))?,
     })
@@ -677,6 +694,19 @@ impl Store for SqliteStore {
     async fn metrics(&self, since: i64) -> Result<Metrics> {
         let p = &self.pool;
         let msgs = sqlite_counts(p, "SELECT type, COUNT(*) FROM messages GROUP BY type").await?;
+        let csat_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM conversations WHERE csat_score IS NOT NULL")
+                .fetch_one(p)
+                .await?;
+        let csat_avg: Option<f64> = sqlx::query_scalar(
+            "SELECT AVG(csat_score) FROM conversations WHERE csat_score IS NOT NULL",
+        )
+        .fetch_one(p)
+        .await?;
+        let csat_satisfied: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM conversations WHERE csat_score >= 4")
+                .fetch_one(p)
+                .await?;
         let afr: Option<f64> = sqlx::query_scalar(
             "SELECT AVG(first_response_at - created_at) FROM conversations WHERE first_response_at IS NOT NULL",
         )
@@ -732,6 +762,9 @@ impl Store for SqliteStore {
             messages_activity: msg_count(&msgs, "activity"),
             sla_response_breached: None,
             sla_resolution_breached: None,
+            csat_count,
+            csat_avg,
+            csat_satisfied,
         })
     }
 
@@ -800,6 +833,27 @@ impl Store for SqliteStore {
             .bind(conversation_id)
             .execute(&self.pool)
             .await?;
+        Ok(())
+    }
+
+    async fn set_csat(
+        &self,
+        conversation_id: i64,
+        score: i64,
+        comment: Option<&str>,
+    ) -> Result<()> {
+        let r = sqlx::query(
+            "UPDATE conversations SET csat_score = ?, csat_comment = ?, csat_at = ? WHERE id = ?",
+        )
+        .bind(score)
+        .bind(comment)
+        .bind(now())
+        .bind(conversation_id)
+        .execute(&self.pool)
+        .await?;
+        if r.rows_affected() == 0 {
+            return Err(StoreError::NotFound);
+        }
         Ok(())
     }
 
@@ -1444,6 +1498,8 @@ fn pg_conv_from_row(r: &PgRow) -> Result<Conversation> {
         }),
         first_response_at: ts_opt(r.get("first_response_at"))?,
         resolved_at: ts_opt(r.get("resolved_at"))?,
+        csat_score: r.get("csat_score"),
+        csat_comment: r.get("csat_comment"),
         created_at: ts(r.get("created_at"))?,
         last_activity_at: ts(r.get("last_activity_at"))?,
     })
@@ -1642,6 +1698,19 @@ impl Store for PgStore {
     async fn metrics(&self, since: i64) -> Result<Metrics> {
         let p = &self.pool;
         let msgs = pg_counts(p, "SELECT type, COUNT(*) FROM messages GROUP BY type").await?;
+        let csat_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM conversations WHERE csat_score IS NOT NULL")
+                .fetch_one(p)
+                .await?;
+        let csat_avg: Option<f64> = sqlx::query_scalar(
+            "SELECT CAST(AVG(csat_score) AS double precision) FROM conversations WHERE csat_score IS NOT NULL",
+        )
+        .fetch_one(p)
+        .await?;
+        let csat_satisfied: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM conversations WHERE csat_score >= 4")
+                .fetch_one(p)
+                .await?;
         // AVG over bigint is `numeric` in Postgres — cast to double so sqlx can decode it as f64.
         let afr: Option<f64> = sqlx::query_scalar(
             "SELECT CAST(AVG(first_response_at - created_at) AS double precision) FROM conversations WHERE first_response_at IS NOT NULL",
@@ -1698,6 +1767,9 @@ impl Store for PgStore {
             messages_activity: msg_count(&msgs, "activity"),
             sla_response_breached: None,
             sla_resolution_breached: None,
+            csat_count,
+            csat_avg,
+            csat_satisfied,
         })
     }
 
@@ -1768,6 +1840,27 @@ impl Store for PgStore {
         .bind(conversation_id)
         .execute(&self.pool)
         .await?;
+        Ok(())
+    }
+
+    async fn set_csat(
+        &self,
+        conversation_id: i64,
+        score: i64,
+        comment: Option<&str>,
+    ) -> Result<()> {
+        let r = sqlx::query(
+            "UPDATE conversations SET csat_score = $1, csat_comment = $2, csat_at = $3 WHERE id = $4",
+        )
+        .bind(score)
+        .bind(comment)
+        .bind(now())
+        .bind(conversation_id)
+        .execute(&self.pool)
+        .await?;
+        if r.rows_affected() == 0 {
+            return Err(StoreError::NotFound);
+        }
         Ok(())
     }
 
@@ -2847,7 +2940,7 @@ mod tests {
                 .fetch_all(&s1.pool)
                 .await
                 .unwrap();
-        assert_eq!(versions, vec![1, 2, 3, 4, 5], "all migrations recorded");
+        assert_eq!(versions, vec![1, 2, 3, 4, 5, 6], "all migrations recorded");
 
         // Reconnecting re-runs the migrator: no error, no duplicate application.
         let s2 = SqliteStore::connect(&url).await.unwrap();
@@ -2855,7 +2948,7 @@ mod tests {
             .fetch_all(&s2.pool)
             .await
             .unwrap();
-        assert_eq!(again, vec![1, 2, 3, 4, 5], "migrations are idempotent");
+        assert_eq!(again, vec![1, 2, 3, 4, 5, 6], "migrations are idempotent");
         // Schema is actually usable after migration.
         s2.create_contact(None, None, None).await.unwrap();
 
@@ -3169,5 +3262,20 @@ mod tests {
             s.mark_sla_notified(*cid, kind).await.unwrap();
         }
         assert!(s.sla_unnotified(future, 0, 0).await.unwrap().is_empty());
+
+        // CSAT (Postgres dialect).
+        s.set_csat(econv.id, 5, Some("good")).await.unwrap();
+        assert_eq!(
+            s.get_conversation(econv.id).await.unwrap().csat_score,
+            Some(5)
+        );
+        let mc = s.metrics(0).await.unwrap();
+        assert_eq!(mc.csat_count, 1);
+        assert_eq!(mc.csat_satisfied, 1);
+        assert_eq!(mc.csat_avg, Some(5.0));
+        assert!(matches!(
+            s.set_csat(9_999_999, 5, None).await,
+            Err(StoreError::NotFound)
+        ));
     }
 }

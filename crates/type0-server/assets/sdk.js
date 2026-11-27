@@ -145,6 +145,37 @@
     S.es.addEventListener("articles.suggested", function (ev) {
       try { renderSuggestions(JSON.parse(ev.data).articles); } catch (e) {}
     });
+    S.es.addEventListener("conversation.updated", function (ev) {
+      try { if (JSON.parse(ev.data).status === "resolved") askCsat(); } catch (e) {}
+    });
+  }
+  // After resolution, invite a 1–5 rating (once).
+  function askCsat() {
+    if (S.rated || !S.conv) return;
+    S.rated = true;
+    var wrap = el("div", "align-self:flex-start;max-width:85%;display:flex;flex-direction:column;gap:6px");
+    wrap.appendChild(el("div", "color:#656d76;font-size:12px", "How did we do?"));
+    var stars = el("div", "display:flex;gap:4px");
+    for (var i = 1; i <= 5; i++) {
+      (function (score) {
+        var b = el("button", "border:0;background:transparent;cursor:pointer;font-size:22px;line-height:1;padding:0", "☆");
+        b.onmouseover = function () { paintStars(stars, score); };
+        b.onclick = function () {
+          post(churl("/" + S.source + "/conversations/" + S.conv + "/csat"), { score: score })["catch"](function () {});
+          wrap.innerHTML = ""; wrap.appendChild(el("div", "color:#656d76;font-size:12px", "Thanks for your feedback!"));
+        };
+        stars.appendChild(b);
+      })(i);
+    }
+    stars.onmouseout = function () { paintStars(stars, 0); };
+    wrap.appendChild(stars);
+    list.appendChild(wrap); list.scrollTop = list.scrollHeight;
+  }
+  function paintStars(container, upto) {
+    Array.prototype.forEach.call(container.children, function (b, idx) {
+      b.textContent = idx < upto ? "★" : "☆";
+      b.style.color = idx < upto ? "#e3b341" : "#8b949e";
+    });
   }
   // Establish a chat session on demand (anonymous when the host hasn't called setUser and the
   // channel allows it). Resolves once S.conv is ready.

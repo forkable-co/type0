@@ -41,6 +41,10 @@ pub(crate) fn router() -> Router<AppState> {
             &format!("{base}/{{source_id}}/conversations/{{cid}}/stream"),
             get(stream),
         )
+        .route(
+            &format!("{base}/{{source_id}}/conversations/{{cid}}/csat"),
+            post(submit_csat),
+        )
 }
 
 #[derive(Deserialize, Default)]
@@ -205,6 +209,46 @@ async fn create_message(
     // Suggest matching help articles (once, while still bot-owned). Loop-safe: the note is `activity`.
     crate::routing::maybe_suggest_articles(&st, cid, &text).await;
     Ok((StatusCode::CREATED, Json(msg)))
+}
+
+#[derive(Deserialize)]
+struct CsatBody {
+    score: i64,
+    #[serde(default)]
+    comment: Option<String>,
+}
+
+/// Contact submits a customer-satisfaction rating (1–5) on their own conversation (widget, post-chat).
+async fn submit_csat(
+    State(st): State<AppState>,
+    Path((token, source_id, cid)): Path<(String, String, i64)>,
+    Json(b): Json<CsatBody>,
+) -> ApiResult<impl IntoResponse> {
+    let cc = resolve(&st, &token, &source_id).await?;
+    let conv = st.store.get_conversation(cid).await?;
+    if conv.contact_id != cc.contact_id {
+        return Err(ApiError::not_found("conversation"));
+    }
+    if !(1..=5).contains(&b.score) {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unprocessable",
+            "score must be 1–5",
+        ));
+    }
+    st.store
+        .set_csat(cid, b.score, b.comment.as_deref())
+        .await?;
+    // Reflect the rating to the agent dashboard.
+    if let Ok(updated) = st.store.get_conversation(cid).await {
+        st.publish(
+            cid,
+            "conversation.updated",
+            None,
+            serde_json::to_value(&updated).unwrap_or_default(),
+        );
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize, Default)]

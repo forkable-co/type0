@@ -113,6 +113,15 @@ POST /contacts/{source_id}/conversations/{id}/messages
 → 200 { "id": 10, "type": "incoming", "created_at": "…" }
 ```
 
+**Rate the conversation (CSAT, post-resolution)**
+```
+POST /contacts/{source_id}/conversations/{id}/csat
+{ "score": 5, "comment": "super helpful" }        # score 1–5 (422 otherwise)
+→ 204
+```
+The widget asks once when it sees the conversation resolve. The rating lands on the conversation
+(`csat_score` / `csat_comment`) and feeds the CSAT metrics (§15).
+
 ### 5.1 Live updates — SSE (a notifier over a persisted store)
 
 **The transport is never the source of truth — the database is.** Messages are persisted before they
@@ -411,7 +420,8 @@ desk snapshot. Breakdown counts (`by_*`, `open`, message totals) are over **all*
   "avg_resolution_secs": 10800,       // creation → resolved_at; null if none
   "messages_incoming": 310, "messages_outgoing": 240, "messages_activity": 55,
   "sla_response_breached": 4,          // only present when TYPE0_SLA is set
-  "sla_resolution_breached": 1
+  "sla_resolution_breached": 1,
+  "csat_count": 62, "csat_avg": 4.3, "csat_satisfied": 55   // ratings, mean score, #≥4
 }
 ```
 
