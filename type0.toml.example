@@ -17,6 +17,7 @@ session_ttl_secs = 604800                   # agent session lifetime (7 days)
 # [sla]
 # response_mins = 60
 # resolution_mins = 480
+# check_secs = 60          # breach monitor interval; fires sla.breached events
 
 # Widget channels — one per product tap. hmac_secret required when identity_required = true.
 [[channels]]

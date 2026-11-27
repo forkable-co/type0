@@ -85,6 +85,10 @@ pub struct AppState {
 pub struct SlaConfig {
     pub response_mins: i64,
     pub resolution_mins: i64,
+    /// How often the breach monitor scans, in seconds (default 60, clamped 10–3600). The monitor
+    /// fires a `sla.breached` event (→ webhooks/SSE) once per conversation per breach kind.
+    #[serde(default)]
+    pub check_secs: Option<i64>,
 }
 
 /// Default agent session lifetime: 7 days.
@@ -574,6 +578,38 @@ async fn list_teams(State(st): State<AppState>) -> ApiResult<impl IntoResponse> 
     Ok(Json(st.store.list_teams().await?))
 }
 
+/// Background SLA breach monitor: periodically fires a `sla.breached` event for each conversation that
+/// has newly crossed its first-response or resolution target (once per conversation per kind).
+fn spawn_sla_monitor(state: AppState, sla: SlaConfig) {
+    let interval = sla.check_secs.unwrap_or(60).clamp(10, 3600) as u64;
+    let (resp_secs, res_secs) = (sla.response_mins * 60, sla.resolution_mins * 60);
+    tracing::info!("SLA monitor on (every {interval}s)");
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(interval));
+        loop {
+            tick.tick().await;
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+            let breaches = match state.store.sla_unnotified(now, resp_secs, res_secs).await {
+                Ok(b) => b,
+                Err(e) => {
+                    tracing::warn!("SLA monitor query failed: {e}");
+                    continue;
+                }
+            };
+            for (cid, kind) in breaches {
+                let conv = state.store.get_conversation(cid).await.ok();
+                let data = serde_json::json!({
+                    "conversation_id": cid, "kind": kind, "conversation": conv,
+                });
+                state.publish(cid, "sla.breached", None, data);
+                if let Err(e) = state.store.mark_sla_notified(cid, &kind).await {
+                    tracing::warn!("SLA monitor could not mark {cid} notified: {e}");
+                }
+            }
+        }
+    });
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct MetricsQuery {
@@ -1060,6 +1096,9 @@ pub async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     state.routing = cfg.routing.clone();
     state.session_ttl_secs = cfg.session_ttl_secs;
     state.sla = cfg.sla.clone();
+    if let Some(sla) = &cfg.sla {
+        spawn_sla_monitor(state.clone(), sla.clone());
+    }
     if let Some(smtp) = &cfg.smtp {
         match mailer::Mailer::from_config(smtp) {
             Ok(m) => {
@@ -1907,6 +1946,7 @@ mod tests {
         state.sla = Some(SlaConfig {
             response_mins: 60,
             resolution_mins: 480,
+            check_secs: None,
         });
         let app = router(state);
 

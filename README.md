@@ -94,8 +94,9 @@ The dashboard shows a team chip per conversation, a team filter, and a per-conve
 **Reporting.** `GET /api/v1/metrics?days=30` returns a desk snapshot — open/created/resolved volumes,
 breakdowns by status / priority / product / team, open-per-agent workload, message counts, and
 exact average first-response and resolution times (from per-conversation `first_response_at` /
-`resolved_at` timestamps). Set `TYPE0_SLA={"response_mins":60,"resolution_mins":480}` to add SLA breach
-counts. The dashboard's **Overview** tab renders it all.
+`resolved_at` timestamps). Set `TYPE0_SLA={"response_mins":60,"resolution_mins":480,"check_secs":60}` to add SLA breach counts and
+a background monitor that fires an **`sla.breached`** webhook/SSE event (once per conversation per kind)
+the moment a conversation crosses its target. The dashboard's **Overview** tab renders the counts.
 
 **Email / async intake.** Tickets can arrive by more than the widget. type0 owns no SMTP — a host's
 email provider (SendGrid, Mailgun, Postmark, SES, …) is received by the host's glue, which POSTs a

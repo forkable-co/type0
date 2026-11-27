@@ -109,6 +109,16 @@ pub trait Store: Send + Sync + 'static {
         response_secs: i64,
         resolution_secs: i64,
     ) -> Result<(i64, i64)>;
+    /// Conversation ids that have newly breached an SLA (not yet alerted), as `(id, kind)` where
+    /// `kind` is `"response"` or `"resolution"`. Caller fires an alert then calls `mark_sla_notified`.
+    async fn sla_unnotified(
+        &self,
+        now: i64,
+        response_secs: i64,
+        resolution_secs: i64,
+    ) -> Result<Vec<(i64, String)>>;
+    /// Record that an SLA breach alert was sent for a conversation (so it isn't re-alerted).
+    async fn mark_sla_notified(&self, conversation_id: i64, kind: &str) -> Result<()>;
 
     // ---- channels (runtime-managed widget taps) ----
     /// Insert a channel. Fails if the token already exists.
@@ -272,6 +282,11 @@ const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
         "ALTER TABLE conversations ADD COLUMN first_response_at INTEGER;
          ALTER TABLE conversations ADD COLUMN resolved_at INTEGER;",
     ),
+    (
+        5,
+        "ALTER TABLE conversations ADD COLUMN response_breach_notified INTEGER;
+         ALTER TABLE conversations ADD COLUMN resolution_breach_notified INTEGER;",
+    ),
 ];
 
 /// Ordered Postgres migrations (see [`SQLITE_MIGRATIONS`]).
@@ -293,6 +308,11 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
         4,
         "ALTER TABLE conversations ADD COLUMN first_response_at BIGINT;
          ALTER TABLE conversations ADD COLUMN resolved_at BIGINT;",
+    ),
+    (
+        5,
+        "ALTER TABLE conversations ADD COLUMN response_breach_notified BIGINT;
+         ALTER TABLE conversations ADD COLUMN resolution_breach_notified BIGINT;",
     ),
 ];
 
@@ -738,6 +758,49 @@ impl Store for SqliteStore {
         .fetch_one(&self.pool)
         .await?;
         Ok((response, resolution))
+    }
+
+    async fn sla_unnotified(
+        &self,
+        now: i64,
+        response_secs: i64,
+        resolution_secs: i64,
+    ) -> Result<Vec<(i64, String)>> {
+        let mut out = Vec::new();
+        let resp: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM conversations
+             WHERE status != 'resolved' AND first_response_at IS NULL
+               AND (? - created_at) > ? AND response_breach_notified IS NULL",
+        )
+        .bind(now)
+        .bind(response_secs)
+        .fetch_all(&self.pool)
+        .await?;
+        out.extend(resp.into_iter().map(|id| (id, "response".to_string())));
+        let res: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM conversations
+             WHERE status != 'resolved'
+               AND (? - created_at) > ? AND resolution_breach_notified IS NULL",
+        )
+        .bind(now)
+        .bind(resolution_secs)
+        .fetch_all(&self.pool)
+        .await?;
+        out.extend(res.into_iter().map(|id| (id, "resolution".to_string())));
+        Ok(out)
+    }
+
+    async fn mark_sla_notified(&self, conversation_id: i64, kind: &str) -> Result<()> {
+        let col = match kind {
+            "response" => "response_breach_notified",
+            _ => "resolution_breach_notified",
+        };
+        sqlx::query(&format!("UPDATE conversations SET {col} = ? WHERE id = ?"))
+            .bind(now())
+            .bind(conversation_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     async fn update_conversation(&self, id: i64, patch: ConversationPatch) -> Result<Conversation> {
@@ -1661,6 +1724,51 @@ impl Store for PgStore {
         .fetch_one(&self.pool)
         .await?;
         Ok((response, resolution))
+    }
+
+    async fn sla_unnotified(
+        &self,
+        now: i64,
+        response_secs: i64,
+        resolution_secs: i64,
+    ) -> Result<Vec<(i64, String)>> {
+        let mut out = Vec::new();
+        let resp: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM conversations
+             WHERE status != 'resolved' AND first_response_at IS NULL
+               AND ($1 - created_at) > $2 AND response_breach_notified IS NULL",
+        )
+        .bind(now)
+        .bind(response_secs)
+        .fetch_all(&self.pool)
+        .await?;
+        out.extend(resp.into_iter().map(|id| (id, "response".to_string())));
+        let res: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM conversations
+             WHERE status != 'resolved'
+               AND ($1 - created_at) > $2 AND resolution_breach_notified IS NULL",
+        )
+        .bind(now)
+        .bind(resolution_secs)
+        .fetch_all(&self.pool)
+        .await?;
+        out.extend(res.into_iter().map(|id| (id, "resolution".to_string())));
+        Ok(out)
+    }
+
+    async fn mark_sla_notified(&self, conversation_id: i64, kind: &str) -> Result<()> {
+        let col = match kind {
+            "response" => "response_breach_notified",
+            _ => "resolution_breach_notified",
+        };
+        sqlx::query(&format!(
+            "UPDATE conversations SET {col} = $1 WHERE id = $2"
+        ))
+        .bind(now())
+        .bind(conversation_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     async fn update_conversation(&self, id: i64, patch: ConversationPatch) -> Result<Conversation> {
@@ -2640,6 +2748,17 @@ mod tests {
         // Huge targets ⇒ no breaches.
         let (r0, _) = s.sla_breaches(future, 1_000_000, 1_000_000).await.unwrap();
         assert_eq!(r0, 0);
+
+        // Alerting: unnotified breaches are returned once, then suppressed after marking.
+        let to_notify = s.sla_unnotified(future, 60, 60).await.unwrap();
+        assert!(!to_notify.is_empty(), "there are unnotified breaches");
+        for (cid, kind) in &to_notify {
+            s.mark_sla_notified(*cid, kind).await.unwrap();
+        }
+        assert!(
+            s.sla_unnotified(future, 60, 60).await.unwrap().is_empty(),
+            "already-notified breaches are not re-alerted"
+        );
     }
 
     #[tokio::test]
@@ -2728,7 +2847,7 @@ mod tests {
                 .fetch_all(&s1.pool)
                 .await
                 .unwrap();
-        assert_eq!(versions, vec![1, 2, 3, 4], "all migrations recorded");
+        assert_eq!(versions, vec![1, 2, 3, 4, 5], "all migrations recorded");
 
         // Reconnecting re-runs the migrator: no error, no duplicate application.
         let s2 = SqliteStore::connect(&url).await.unwrap();
@@ -2736,7 +2855,7 @@ mod tests {
             .fetch_all(&s2.pool)
             .await
             .unwrap();
-        assert_eq!(again, vec![1, 2, 3, 4], "migrations are idempotent");
+        assert_eq!(again, vec![1, 2, 3, 4, 5], "migrations are idempotent");
         // Schema is actually usable after migration.
         s2.create_contact(None, None, None).await.unwrap();
 
@@ -3043,5 +3162,12 @@ mod tests {
         // SLA query runs in the Postgres dialect.
         let (resp, res) = s.sla_breaches(now() + 100_000, 60, 60).await.unwrap();
         assert!(resp >= 0 && res >= 0);
+        // SLA alert scan + mark (dedupe) in the Postgres dialect.
+        let future = now() + 100_000;
+        let to_notify = s.sla_unnotified(future, 0, 0).await.unwrap();
+        for (cid, kind) in &to_notify {
+            s.mark_sla_notified(*cid, kind).await.unwrap();
+        }
+        assert!(s.sla_unnotified(future, 0, 0).await.unwrap().is_empty());
     }
 }
