@@ -29,6 +29,7 @@ mod mailer;
 mod markdown;
 mod public;
 mod routing;
+mod search;
 mod webhook;
 pub use auth::Caller;
 pub use mailer::SmtpConfig;

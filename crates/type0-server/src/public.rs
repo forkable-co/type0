@@ -55,19 +55,47 @@ struct HelpQuery {
     limit: Option<i64>,
 }
 
-/// Public help-center search/list — only published articles are ever returned.
+/// Public help-center search/list — only published articles are ever returned. With a query it ranks
+/// the corpus by relevance (BM25); without one it lists the most recent.
 async fn public_list_articles(
     State(st): State<AppState>,
     Query(h): Query<HelpQuery>,
 ) -> ApiResult<impl IntoResponse> {
-    let filter = type0_core::ArticleFilter {
-        published_only: true,
-        category: h.category,
-        q: h.q,
-        limit: h.limit,
-        visibility: Some("public".into()),
-    };
-    Ok(Json(st.store.list_articles(filter).await?))
+    // Fetch the public, published candidate set once (KB-sized), then rank in-process.
+    let candidates = st
+        .store
+        .list_articles(type0_core::ArticleFilter {
+            published_only: true,
+            category: h.category,
+            q: None,
+            limit: Some(1000),
+            visibility: Some("public".into()),
+        })
+        .await?;
+
+    let result: Vec<type0_core::Article> =
+        match h.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(q) => {
+                let docs: Vec<crate::search::Doc> = candidates
+                    .iter()
+                    .map(|a| crate::search::Doc {
+                        title: &a.title,
+                        body: &a.body,
+                    })
+                    .collect();
+                let limit = h.limit.unwrap_or(20).clamp(1, 100) as usize;
+                crate::search::bm25_rank(q, &docs)
+                    .into_iter()
+                    .take(limit)
+                    .map(|(i, _)| candidates[i].clone())
+                    .collect()
+            }
+            None => {
+                let limit = h.limit.unwrap_or(50).clamp(1, 1000) as usize;
+                candidates.into_iter().take(limit).collect()
+            }
+        };
+    Ok(Json(result))
 }
 
 /// A public article plus its body rendered to safe HTML (`body_html`), so the widget can display it
