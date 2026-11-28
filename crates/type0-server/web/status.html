@@ -3,37 +3,108 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Status</title>
+<title>Service status</title>
+<script>
+  /* Apply saved theme before first paint to avoid a flash. */
+  (function () { try { var t = localStorage.getItem("type0_theme"); if (t === "dark" || t === "light") document.documentElement.setAttribute("data-theme", t); } catch (e) {} })();
+</script>
 <style>
-  :root { --bg:#0d1117; --panel:#161b22; --line:#30363d; --fg:#e6edf3; --muted:#8b949e; --ok:#2ea043; --warn:#d29922; --bad:#da3633; --accent:#58a6ff; }
+  /* ============================================================================
+     type0 tokens — mirrored from the agent dashboard's canonical set (styles.css).
+     Light default + first-class dark; keep in sync with that block.
+     ========================================================================== */
+  :root {
+    --accent: #0f766e; --accent-fg: #ffffff; --accent-soft: #e6f6f3; --accent-soft-fg: #0f766e; --accent-bright: #0d9488;
+    --bg: #f5f8f8; --panel: #ffffff; --surface-2: #eef3f3; --line: #e1e9ea; --line-2: #ccd7d8;
+    --fg: #19231f; --muted: #5c686c; --subtle: #8a9499;
+    --ok: #15803d; --ok-bg: #eafaf0; --ok-line: #b4e0c3;
+    --warn: #b45309; --warn-bg: #fff6ea; --warn-line: #f2d2a0;
+    --bad: #c62f2f; --bad-bg: #fdeeee; --bad-line: #f0b6b6;
+    --code-bg: #eef3f3;
+    --shadow-sm: 0 1px 2px rgba(16,32,30,.06);
+    --radius: 12px;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --accent: #2dd4bf; --accent-fg: #06201d; --accent-soft: #11302c; --accent-soft-fg: #5eead4; --accent-bright: #2dd4bf;
+      --bg: #0d1215; --panel: #141b1f; --surface-2: #1b2429; --line: #273036; --line-2: #39454c;
+      --fg: #e6edf0; --muted: #99a6ad; --subtle: #6b7881;
+      --ok: #56d98a; --ok-bg: #12271a; --ok-line: #245b38;
+      --warn: #f0b45e; --warn-bg: #2a2112; --warn-line: #5a4420;
+      --bad: #f08a8a; --bad-bg: #2c1717; --bad-line: #5c2b2b;
+      --code-bg: #1b2429;
+      --shadow-sm: 0 1px 2px rgba(0,0,0,.4);
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --accent: #2dd4bf; --accent-fg: #06201d; --accent-soft: #11302c; --accent-soft-fg: #5eead4; --accent-bright: #2dd4bf;
+    --bg: #0d1215; --panel: #141b1f; --surface-2: #1b2429; --line: #273036; --line-2: #39454c;
+    --fg: #e6edf0; --muted: #99a6ad; --subtle: #6b7881;
+    --ok: #56d98a; --ok-bg: #12271a; --ok-line: #245b38;
+    --warn: #f0b45e; --warn-bg: #2a2112; --warn-line: #5a4420;
+    --bad: #f08a8a; --bad-bg: #2c1717; --bad-line: #5c2b2b;
+    --code-bg: #1b2429;
+    --shadow-sm: 0 1px 2px rgba(0,0,0,.4);
+    color-scheme: dark;
+  }
+
   * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.6 system-ui, sans-serif; }
-  .wrap { max-width:760px; margin:0 auto; padding:32px 20px 64px; }
-  h1 { font-size:1.6em; margin:0 0 .2em; }
-  .sub { color:var(--muted); margin:0 0 1.5em; }
-  .allok { background:#10251a; border:1px solid #1d3b2a; color:#7ee787; border-radius:10px; padding:14px 16px; }
-  .inc { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin:10px 0; }
-  .inc h3 { margin:0 0 4px; font-size:1.05em; }
-  .meta { color:var(--muted); font-size:.85em; }
-  .chip { font-size:.72rem; padding:1px 8px; border-radius:999px; border:1px solid var(--line); margin-left:6px; vertical-align:middle; }
-  .critical { color:#fff; background:var(--bad); border-color:var(--bad); }
-  .warn { color:var(--warn); } .info { color:var(--muted); }
-  .resolved { color:var(--ok); } .open, .mitigating { color:var(--accent); }
-  a { color:var(--accent); text-decoration:none; } a:hover { text-decoration:underline; }
-  .updates { margin-top:12px; border-top:1px solid var(--line); padding-top:10px; }
-  .upd { padding:8px 0; border-bottom:1px solid var(--line); }
-  .upd:last-child { border-bottom:0; }
-  .upd .meta { font-size:.8em; }
-  .upd .body :first-child { margin-top:.2em; } .upd .body :last-child { margin-bottom:0; }
-  .back { display:inline-block; margin-bottom:1em; }
-  code { background:#262c36; padding:.1em .35em; border-radius:4px; font-size:.9em; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+  .wrap { max-width: 760px; margin: 0 auto;
+    padding: 28px max(18px, env(safe-area-inset-left, 0px)) 64px max(18px, env(safe-area-inset-right, 0px)); }
+
+  .topline { display: flex; align-items: center; gap: 10px; margin-bottom: 26px; }
+  .brand { display: flex; align-items: baseline; font-weight: 800; font-size: 17px; letter-spacing: -.03em; }
+  .brand .dot { color: var(--accent-bright); }
+  .brand-sub { color: var(--muted); font-weight: 500; font-size: 13px; letter-spacing: 0; margin-left: 7px; }
+  .theme-toggle { margin-left: auto; background: var(--panel); color: var(--fg); border: 1px solid var(--line-2); border-radius: 8px; width: 32px; height: 32px; font-size: 15px; cursor: pointer; display: grid; place-items: center; }
+  .theme-toggle:hover { background: var(--surface-2); }
+
+  h1 { font-size: 1.7em; margin: 0 0 .15em; letter-spacing: -.02em; }
+  .sub { color: var(--muted); margin: 0 0 1.5em; }
+
+  .allok { display: flex; align-items: center; gap: 10px; background: var(--ok-bg); border: 1px solid var(--ok-line); color: var(--ok); border-radius: var(--radius); padding: 16px 18px; font-weight: 600; }
+  .allok::before { content: "\2713"; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--ok); color: var(--panel); font-size: 13px; flex: none; }
+
+  .inc { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 15px 17px; margin: 12px 0; box-shadow: var(--shadow-sm); }
+  .inc h3 { margin: 0 0 5px; font-size: 1.05em; display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+  .inc h3 a { font-weight: 700; }
+  .meta { color: var(--muted); font-size: .85em; }
+
+  .chip { display: inline-flex; align-items: center; gap: 4px; font-size: .72rem; font-weight: 600; padding: 1px 9px 1px 7px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--muted); background: var(--panel); vertical-align: middle; white-space: nowrap; }
+  .chip::before { font-size: 9px; line-height: 1; }
+  .chip.critical { color: #fff; background: var(--bad); border-color: var(--bad); } .chip.critical::before { content: "\25B2"; }       /* ▲ */
+  .chip.warn { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-line); } .chip.warn::before { content: "\25B3"; } /* △ */
+  .chip.info { color: var(--muted); } .chip.info::before { content: "\2022"; }                                                            /* • */
+  .chip.resolved { color: var(--ok); background: var(--ok-bg); border-color: var(--ok-line); } .chip.resolved::before { content: "\2713"; } /* ✓ */
+  .chip.open { color: var(--accent-soft-fg); background: var(--accent-soft); border-color: transparent; } .chip.open::before { content: "\25C6"; } /* ◆ */
+  .chip.mitigating { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-line); } .chip.mitigating::before { content: "\25D0"; } /* ◐ */
+
+  a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+
+  .updates { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px; }
+  .upd { padding: 9px 0; border-bottom: 1px solid var(--line); }
+  .upd:last-child { border-bottom: 0; }
+  .upd .meta { font-size: .8em; margin-bottom: 2px; }
+  .upd .body :first-child { margin-top: .2em; } .upd .body :last-child { margin-bottom: 0; }
+  .upd .body { overflow-wrap: anywhere; }
+  .back { display: inline-block; margin-bottom: 1em; font-weight: 600; }
+  code { background: var(--code-bg); padding: .1em .4em; border-radius: 5px; font-size: .9em; }
+  .foot { margin-top: 40px; color: var(--subtle); font-size: .8em; }
 </style>
 </head>
 <body>
 <div class="wrap">
+  <div class="topline">
+    <span class="brand">type0<span class="dot">.</span><span class="brand-sub">status</span></span>
+    <button class="theme-toggle" id="theme-toggle" type="button" title="Toggle light / dark theme" aria-label="Toggle light or dark theme">◐</button>
+  </div>
   <h1>Service status</h1>
   <p class="sub" id="sub">Loading…</p>
   <div id="list"></div>
+  <p class="foot">Powered by type0 · incidents are posted by the support desk.</p>
 </div>
 <script>
   var $ = function (id) { return document.getElementById(id); };
@@ -49,7 +120,7 @@
     fetch("/api/public/v1/status").then(function (r) { return r.json(); }).then(function (rows) {
       $("sub").textContent = rows.length ? "Current and recent incidents." : "";
       var el = $("list");
-      if (!rows.length) { el.innerHTML = '<div class="allok">✓ All systems operational.</div>'; return; }
+      if (!rows.length) { el.innerHTML = '<div class="allok">All systems operational.</div>'; return; }
       el.innerHTML = rows.map(function (p) {
         return '<div class="inc"><h3><a href="#/' + encodeURIComponent(p.slug) + '">' + esc(p.title) +
           '</a><span class="chip ' + sevClass(p.severity) + '">' + esc(p.severity) + '</span>' +
@@ -77,6 +148,18 @@
   }
   window.addEventListener("hashchange", route);
   route();
+
+  /* Theme toggle — manual override wins over prefers-color-scheme; persisted (shared key with the dashboard). */
+  (function () {
+    var root = document.documentElement, btn = $("theme-toggle");
+    function sys() { return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"; }
+    function cur() { return root.getAttribute("data-theme") || sys(); }
+    if (btn) btn.addEventListener("click", function () {
+      var next = cur() === "dark" ? "light" : "dark";
+      root.setAttribute("data-theme", next);
+      try { localStorage.setItem("type0_theme", next); } catch (e) {}
+    });
+  })();
 </script>
 </body>
 </html>
