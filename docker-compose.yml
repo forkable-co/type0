@@ -1,6 +1,11 @@
 # type0 deploy.
 #   Single box (SQLite):   docker compose up -d --build
 #   With Postgres:         docker compose --profile postgres up -d --build   (set TYPE0_DATABASE_URL, see below)
+#   With local embeddings: docker compose --profile embed up -d --build      (semantic/hybrid search, no cloud)
+#       then pull the model once:
+#         docker compose exec ollama ollama pull qwen3-embedding:0.6b
+#       and set in .env:  TYPE0_EMBEDDINGS={"provider":"ollama","model":"qwen3-embedding:0.6b","base_url":"http://ollama:11434/v1"}
+#       (full-text/BM25 search always works with no embedder; this only adds the semantic tier.)
 #
 # Config is env-driven; copy deploy.env.example to .env and edit. Secrets (TYPE0_API_TOKEN,
 # channel hmac_secrets, webhook secrets) must be set for any real deployment.
@@ -22,10 +27,16 @@ services:
       TYPE0_ROUTING: ${TYPE0_ROUTING:-}
       TYPE0_WEBHOOKS: ${TYPE0_WEBHOOKS:-}
       TYPE0_SESSION_TTL_SECS: ${TYPE0_SESSION_TTL_SECS:-}
+      # Optional embedding provider for semantic/hybrid search. With --profile embed, point this at the
+      # bundled Ollama (see header). Unset = full-text (BM25) search only; search still works.
+      TYPE0_EMBEDDINGS: ${TYPE0_EMBEDDINGS:-}
     volumes:
       - type0-data:/data
     depends_on:
       postgres:
+        condition: service_healthy
+        required: false
+      ollama:
         condition: service_healthy
         required: false
 
@@ -45,6 +56,21 @@ services:
       timeout: 3s
       retries: 10
 
+  # Local embedding model for semantic/hybrid search — reached via its OpenAI-compatible endpoint
+  # (http://ollama:11434/v1). Pull the model once after `up` (see header). No cloud key needed.
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["embed"]
+    restart: unless-stopped
+    volumes:
+      - ollama-models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
 volumes:
   type0-data:
   pg-data:
+  ollama-models:
