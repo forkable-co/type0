@@ -1,4 +1,10 @@
 * { box-sizing: border-box; }
+/* The `hidden` attribute/property is how JS toggles views, the login box, the
+   composer, forms, etc. A bare element rule like `main { display: flex }` has
+   higher specificity than the UA `[hidden] { display: none }`, so without this
+   every "hidden" view stays visible and the panels stack on top of each other.
+   Keep this authoritative so `.hidden = true` always hides. */
+[hidden] { display: none !important; }
 :root {
   --bg: #0d1117; --panel: #161b22; --line: #30363d; --fg: #e6edf3; --muted: #8b949e;
   --accent: #1f6feb; --ok: #2ea043; --warn: #d29922; --bad: #da3633;
@@ -51,8 +57,8 @@ button:disabled { opacity: 0.4; cursor: not-allowed; filter: none; }
 .viewnav button { background: transparent; color: var(--muted); border: 1px solid transparent; padding: 5px 12px; }
 .viewnav button.active { background: var(--bg); color: var(--fg); border-color: var(--line); }
 
-/* overview */
-#view-overview { flex: 1; overflow-y: auto; }
+/* overview — a single scrolling column, NOT a flex row, so the tile grid flows full-width */
+#view-overview { flex: 1; display: block; overflow-y: auto; }
 #overview { padding: 18px 20px; max-width: 980px; }
 .ov-head { display: flex; align-items: center; justify-content: space-between; }
 .ov-head h2 { margin: 0 0 4px; }
@@ -66,6 +72,15 @@ button:disabled { opacity: 0.4; cursor: not-allowed; filter: none; }
 .bd-row { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid var(--line); }
 .bd-row:last-child { border-bottom: 0; }
 .bd-n { font-weight: 700; }
+
+/* audit trail */
+#view-audit { flex: 1; display: block; overflow-y: auto; }
+#audit { padding: 18px 20px; }
+table.audit { border-collapse: collapse; width: 100%; max-width: 1100px; font-size: 13px; }
+table.audit th, table.audit td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.audit th { color: var(--muted); text-transform: uppercase; font-size: 11px; letter-spacing: .04em; }
+table.audit td.nowrap { white-space: nowrap; }
+table.audit tbody tr:hover { background: #1c2230; }
 
 /* help center */
 #view-kb { flex: 1; display: flex; min-height: 0; }
@@ -81,9 +96,36 @@ button:disabled { opacity: 0.4; cursor: not-allowed; filter: none; }
 #ch-items li { padding: 10px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
 #ch-items li:hover, #ch-items li.sel { background: #1c2230; }
 #kb-editor, #ch-editor { flex: 1; display: flex; flex-direction: column; min-height: 0; padding: 14px; gap: 10px; overflow-y: auto; }
+/* The form itself must be a flex column so the body textarea's `flex: 1` can stretch it
+   to the full width and height of the editor pane (otherwise it keeps its tiny intrinsic size). */
+#kb-form, #ch-form { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; }
 .kb-row { display: flex; gap: 8px; }
+.kb-row input, .kb-row select { min-width: 0; }
 .kb-row input { flex: 1; }
 .kb-pub { display: flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }
 #kb-body { flex: 1; min-height: 240px; resize: vertical; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 10px; font: inherit; }
 .kb-actions { display: flex; gap: 8px; align-items: center; }
 button.danger { background: var(--bad); }
+
+/* rendered article reader (Help Center) */
+#kb-read { display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0; }
+.kb-readhead { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+.kb-readhead h2 { margin: 0 0 4px; }
+.kb-readhead .muted { font-size: 12px; }
+.kb-updated { font-size: 12px; color: var(--muted); margin-top: 3px; }
+.kb-updated::before { content: "🕒 "; }
+.kb-readhead button { background: #21262d; color: var(--fg); border: 1px solid var(--line); flex: none; }
+.article { max-width: 760px; line-height: 1.65; overflow-wrap: anywhere; }
+.article h1, .article h2, .article h3 { line-height: 1.3; margin: 1.4em 0 .5em; }
+.article h1 { font-size: 1.6em; } .article h2 { font-size: 1.3em; border-bottom: 1px solid var(--line); padding-bottom: .25em; } .article h3 { font-size: 1.1em; }
+.article p, .article ul, .article ol { margin: .6em 0; }
+.article a { color: #58a6ff; }
+.article code { background: #262c36; padding: .12em .4em; border-radius: 5px; font-size: .9em; }
+.article pre { background: #0b0f14; border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; overflow-x: auto; }
+.article pre code { background: none; padding: 0; }
+.article img { max-width: 100%; height: auto; display: block; margin: 1em 0; background: #fff; border: 1px solid var(--line); border-radius: 8px; }
+.article blockquote { margin: .8em 0; padding: .2em 1em; border-left: 3px solid var(--line); color: var(--muted); }
+.article table { border-collapse: collapse; margin: 1em 0; display: block; overflow-x: auto; }
+.article th, .article td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; }
+.article th { background: var(--panel); }
+.article hr { border: 0; border-top: 1px solid var(--line); margin: 1.5em 0; }

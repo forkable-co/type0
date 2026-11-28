@@ -203,13 +203,14 @@
   var kbCur = null; // id being edited, or null for a new article
 
   function showView(name) {
-    ["queue", "overview", "kb", "channels"].forEach(function (v) {
+    ["queue", "overview", "kb", "channels", "audit"].forEach(function (v) {
       $("view-" + v).hidden = name !== v;
       $("nav-" + v).className = name === v ? "active" : "";
     });
     if (name === "kb") loadArticles();
     if (name === "channels") loadChannelsAdmin();
     if (name === "overview") loadOverview();
+    if (name === "audit") loadAudit();
   }
 
   // ---- overview (desk metrics) ----
@@ -340,8 +341,44 @@
       });
     });
   }
+  var kbCurData = null; // the article currently open (for the Edit toggle)
+  // Rendered, readable view — this is what you see when you pick an article. `body_html` is
+  // sanitised server-side (same renderer as the public widget), so assigning it is safe.
+  function showRead(a) {
+    kbCurData = a;
+    $("kb-empty").hidden = true; $("kb-form").hidden = true; $("kb-read").hidden = false;
+    $("kb-read-title").textContent = a.title || "(untitled)";
+    var bits = [];
+    if (a.slug) bits.push(a.slug);
+    if (a.category) bits.push(a.category);
+    bits.push(a.visibility === "internal" ? "internal" : "public");
+    bits.push(a.published ? "live" : "draft");
+    $("kb-read-sub").textContent = bits.join(" · ");
+    // How current the page is — bumped on every edit (and every kariz re-publish).
+    var up = $("kb-read-updated");
+    if (a.updated_at) {
+      var d = new Date(a.updated_at);
+      up.textContent = "Updated " + d.toLocaleString() + " (" + relTime(d) + ")";
+      up.title = "Last edited " + d.toString();
+      up.hidden = false;
+    } else {
+      up.hidden = true;
+    }
+    $("kb-read-body").innerHTML = a.body_html || "<p class='muted'>(empty)</p>";
+  }
+  // Compact "x ago" / "in x" relative time from a Date.
+  function relTime(d) {
+    var s = Math.round((Date.now() - d.getTime()) / 1000);
+    var fut = s < 0; s = Math.abs(s);
+    var u = [["year", 31536000], ["month", 2592000], ["day", 86400], ["hour", 3600], ["minute", 60]];
+    for (var i = 0; i < u.length; i++) {
+      var n = Math.floor(s / u[i][1]);
+      if (n >= 1) { var t = n + " " + u[i][0] + (n > 1 ? "s" : ""); return fut ? "in " + t : t + " ago"; }
+    }
+    return "just now";
+  }
   function fillForm(a) {
-    $("kb-empty").hidden = true; $("kb-form").hidden = false;
+    $("kb-empty").hidden = true; $("kb-read").hidden = true; $("kb-form").hidden = false;
     $("kb-title").value = a.title || "";
     $("kb-slug").value = a.slug || "";
     $("kb-category").value = a.category || "";
@@ -353,10 +390,11 @@
   }
   function openArticle(id) {
     kbCur = id;
-    api("GET", "/api/v1/articles/" + id).then(function (r) { if (r.ok) { fillForm(r.data); loadArticles(); } });
+    api("GET", "/api/v1/articles/" + id).then(function (r) { if (r.ok) { showRead(r.data); loadArticles(); } });
   }
   function newArticle() {
     kbCur = null;
+    kbCurData = null;
     fillForm({});
     loadArticles();
     $("kb-title").focus();
@@ -375,11 +413,11 @@
     if (kbCur) {
       api("PATCH", "/api/v1/articles/" + kbCur, body).then(function (r) {
         $("kb-status").textContent = r.ok ? "saved" : (r.data && r.data.error && r.data.error.message) || "error";
-        if (r.ok) { fillForm(r.data); loadArticles(); }
+        if (r.ok) { openArticle(kbCur); } // re-fetch for rendered HTML, back to read view
       });
     } else {
       api("POST", "/api/v1/articles", body).then(function (r) {
-        if (r.ok) { kbCur = r.data.id; fillForm(r.data); loadArticles(); $("kb-status").textContent = "created"; }
+        if (r.ok) { kbCur = r.data.id; openArticle(r.data.id); loadArticles(); }
         else { $("kb-status").textContent = (r.data && r.data.error && r.data.error.message) || "error"; }
       });
     }
@@ -387,8 +425,36 @@
   function deleteArticle() {
     if (!kbCur) return;
     api("DELETE", "/api/v1/articles/" + kbCur).then(function (r) {
-      if (r.ok) { kbCur = null; $("kb-form").hidden = true; $("kb-empty").hidden = false; loadArticles(); }
+      if (r.ok) { kbCur = null; kbCurData = null; $("kb-form").hidden = true; $("kb-read").hidden = true; $("kb-empty").hidden = false; loadArticles(); }
       else { $("kb-status").textContent = r.status === 403 ? "admin only" : "error"; }
+    });
+  }
+
+  // ---- audit trail ----
+  function loadAudit() {
+    var body = $("audit-rows");
+    body.innerHTML = '<tr><td colspan="5" class="muted" style="padding:10px">loading…</td></tr>';
+    api("GET", "/api/v1/audit?limit=200").then(function (r) {
+      if (!r.ok) {
+        var msg = r.status === 403 ? "admin or service token required" : (r.status === 401 ? "sign in" : "error");
+        body.innerHTML = '<tr><td colspan="5" class="muted" style="padding:10px">' + msg + "</td></tr>";
+        return;
+      }
+      var rows = r.data || [];
+      if (!rows.length) { body.innerHTML = '<tr><td colspan="5" class="muted" style="padding:10px">no audit entries yet</td></tr>'; return; }
+      body.innerHTML = "";
+      rows.forEach(function (e) {
+        var tr = document.createElement("tr");
+        var when = new Date(e.at).toLocaleString();
+        var entity = esc(e.entity_type) + (e.entity_id ? " #" + esc(e.entity_id) : "");
+        tr.innerHTML =
+          '<td class="nowrap">' + esc(when) + "</td>" +
+          '<td>' + esc(e.actor_label) + '<div class="muted" style="font-size:11px">' + esc(e.actor_kind) + (e.ip ? " · " + esc(e.ip) : "") + "</div></td>" +
+          '<td><span class="chip ' + (/delete/.test(e.action) ? "urgent" : "open") + '">' + esc(e.action) + "</span></td>" +
+          "<td>" + entity + "</td>" +
+          '<td class="muted">' + esc(e.summary || "") + "</td>";
+        body.appendChild(tr);
+      });
     });
   }
 
@@ -397,11 +463,14 @@
   $("nav-overview").onclick = function () { showView("overview"); };
   $("nav-kb").onclick = function () { showView("kb"); };
   $("nav-channels").onclick = function () { showView("channels"); };
+  $("nav-audit").onclick = function () { showView("audit"); };
+  $("audit-refresh").onclick = loadAudit;
   $("ov-days").onchange = loadOverview;
   $("ch-new").onclick = newChannel;
   $("ch-save").onclick = saveChannel;
   $("ch-delete").onclick = deleteChannel;
   $("kb-new").onclick = newArticle;
+  $("kb-edit").onclick = function () { if (kbCurData) fillForm(kbCurData); };
   $("kb-save").onclick = saveArticle;
   $("kb-delete").onclick = deleteArticle;
   (function () { var t; $("kb-search").oninput = function () { clearTimeout(t); t = setTimeout(loadArticles, 200); }; })();

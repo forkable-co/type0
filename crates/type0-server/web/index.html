@@ -14,6 +14,7 @@
     <button id="nav-overview">Overview</button>
     <button id="nav-kb">Help Center</button>
     <button id="nav-channels">Channels</button>
+    <button id="nav-audit">Audit</button>
   </nav>
   <div class="tokenbar">
     <span id="login">
@@ -106,6 +107,17 @@
   </section>
   <section id="kb-editor">
     <div id="kb-empty" class="muted" style="padding:16px">Select an article, or create a new one.</div>
+    <div id="kb-read" hidden>
+      <div class="kb-readhead">
+        <div class="kb-readmeta">
+          <h2 id="kb-read-title"></h2>
+          <div id="kb-read-sub" class="muted"></div>
+          <div id="kb-read-updated" class="kb-updated"></div>
+        </div>
+        <button id="kb-edit">Edit</button>
+      </div>
+      <article id="kb-read-body" class="article"></article>
+    </div>
     <div id="kb-form" hidden>
       <div class="kb-row"><input id="kb-title" placeholder="Title" /></div>
       <div class="kb-row">
@@ -158,6 +170,19 @@
       <p class="muted" style="font-size:12px">Embed: <code>&lt;script src="/widget/v1/sdk.js"&gt;&lt;/script&gt;</code> then
         <code>window.type0.run({ channelToken: "&lt;token&gt;", baseUrl: location.origin })</code></p>
     </div>
+  </section>
+</main>
+<main id="view-audit" hidden>
+  <section id="audit">
+    <div class="ov-head">
+      <h2>Audit trail</h2>
+      <button id="audit-refresh" title="Refresh">↻</button>
+    </div>
+    <p class="muted" style="margin:.2em 0 1em">Every state-changing action (create / update / delete) across articles, channels, conversations, teams and agents — who did it, when, and from where.</p>
+    <table class="audit">
+      <thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Entity</th><th>Detail</th></tr></thead>
+      <tbody id="audit-rows"></tbody>
+    </table>
   </section>
 </main>
 <script src="/app/app.js"></script>
