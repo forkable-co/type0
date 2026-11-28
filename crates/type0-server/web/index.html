@@ -106,6 +106,16 @@
   </section>
   <section id="kb-editor">
     <div id="kb-empty" class="muted" style="padding:16px">Select an article, or create a new one.</div>
+    <div id="kb-read" hidden>
+      <div class="kb-readhead">
+        <div class="kb-readmeta">
+          <h2 id="kb-read-title"></h2>
+          <div id="kb-read-sub" class="muted"></div>
+        </div>
+        <button id="kb-edit">Edit</button>
+      </div>
+      <article id="kb-read-body" class="article"></article>
+    </div>
     <div id="kb-form" hidden>
       <div class="kb-row"><input id="kb-title" placeholder="Title" /></div>
       <div class="kb-row">

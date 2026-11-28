@@ -555,11 +555,22 @@ fn valid_visibility(v: &str) -> bool {
     v == "public" || v == "internal"
 }
 
+/// An article plus its body rendered to safe HTML (`body_html`), so the agent UI can show a
+/// readable article, not just the raw-Markdown editor. Same renderer/sanitiser as the public widget.
+#[derive(serde::Serialize)]
+struct ArticleWithHtml {
+    #[serde(flatten)]
+    article: type0_core::Article,
+    body_html: String,
+}
+
 async fn get_article(
     State(st): State<AppState>,
     Path(id): Path<i64>,
 ) -> ApiResult<impl IntoResponse> {
-    Ok(Json(st.store.get_article(id).await?))
+    let article = st.store.get_article(id).await?;
+    let body_html = crate::markdown::to_html(&article.body);
+    Ok(Json(ArticleWithHtml { article, body_html }))
 }
 
 #[derive(Deserialize)]

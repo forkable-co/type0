@@ -340,8 +340,23 @@
       });
     });
   }
+  var kbCurData = null; // the article currently open (for the Edit toggle)
+  // Rendered, readable view — this is what you see when you pick an article. `body_html` is
+  // sanitised server-side (same renderer as the public widget), so assigning it is safe.
+  function showRead(a) {
+    kbCurData = a;
+    $("kb-empty").hidden = true; $("kb-form").hidden = true; $("kb-read").hidden = false;
+    $("kb-read-title").textContent = a.title || "(untitled)";
+    var bits = [];
+    if (a.slug) bits.push(a.slug);
+    if (a.category) bits.push(a.category);
+    bits.push(a.visibility === "internal" ? "internal" : "public");
+    bits.push(a.published ? "live" : "draft");
+    $("kb-read-sub").textContent = bits.join(" · ");
+    $("kb-read-body").innerHTML = a.body_html || "<p class='muted'>(empty)</p>";
+  }
   function fillForm(a) {
-    $("kb-empty").hidden = true; $("kb-form").hidden = false;
+    $("kb-empty").hidden = true; $("kb-read").hidden = true; $("kb-form").hidden = false;
     $("kb-title").value = a.title || "";
     $("kb-slug").value = a.slug || "";
     $("kb-category").value = a.category || "";
@@ -353,10 +368,11 @@
   }
   function openArticle(id) {
     kbCur = id;
-    api("GET", "/api/v1/articles/" + id).then(function (r) { if (r.ok) { fillForm(r.data); loadArticles(); } });
+    api("GET", "/api/v1/articles/" + id).then(function (r) { if (r.ok) { showRead(r.data); loadArticles(); } });
   }
   function newArticle() {
     kbCur = null;
+    kbCurData = null;
     fillForm({});
     loadArticles();
     $("kb-title").focus();
@@ -375,11 +391,11 @@
     if (kbCur) {
       api("PATCH", "/api/v1/articles/" + kbCur, body).then(function (r) {
         $("kb-status").textContent = r.ok ? "saved" : (r.data && r.data.error && r.data.error.message) || "error";
-        if (r.ok) { fillForm(r.data); loadArticles(); }
+        if (r.ok) { openArticle(kbCur); } // re-fetch for rendered HTML, back to read view
       });
     } else {
       api("POST", "/api/v1/articles", body).then(function (r) {
-        if (r.ok) { kbCur = r.data.id; fillForm(r.data); loadArticles(); $("kb-status").textContent = "created"; }
+        if (r.ok) { kbCur = r.data.id; openArticle(r.data.id); loadArticles(); }
         else { $("kb-status").textContent = (r.data && r.data.error && r.data.error.message) || "error"; }
       });
     }
@@ -387,7 +403,7 @@
   function deleteArticle() {
     if (!kbCur) return;
     api("DELETE", "/api/v1/articles/" + kbCur).then(function (r) {
-      if (r.ok) { kbCur = null; $("kb-form").hidden = true; $("kb-empty").hidden = false; loadArticles(); }
+      if (r.ok) { kbCur = null; kbCurData = null; $("kb-form").hidden = true; $("kb-read").hidden = true; $("kb-empty").hidden = false; loadArticles(); }
       else { $("kb-status").textContent = r.status === 403 ? "admin only" : "error"; }
     });
   }
@@ -402,6 +418,7 @@
   $("ch-save").onclick = saveChannel;
   $("ch-delete").onclick = deleteChannel;
   $("kb-new").onclick = newArticle;
+  $("kb-edit").onclick = function () { if (kbCurData) fillForm(kbCurData); };
   $("kb-save").onclick = saveArticle;
   $("kb-delete").onclick = deleteArticle;
   (function () { var t; $("kb-search").oninput = function () { clearTimeout(t); t = setTimeout(loadArticles, 200); }; })();
