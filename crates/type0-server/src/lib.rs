@@ -24,6 +24,7 @@ use type0_core::*;
 use type0_store::{Store, StoreError};
 
 mod auth;
+mod embeddings;
 mod intake;
 mod mailer;
 mod markdown;
@@ -80,7 +81,15 @@ pub struct AppState {
     pub mailer: Option<Arc<mailer::Mailer>>,
     /// SLA targets for breach reporting; `None` disables SLA metrics.
     pub sla: Option<SlaConfig>,
+    /// Text-embedding provider for semantic search; `None` ⇒ lexical (BM25) search only.
+    pub embedder: Option<Arc<embeddings::Embedder>>,
+    /// Per-server cache of article embeddings, rebuilt lazily on search and invalidated when an
+    /// article's `updated_at` changes.
+    pub embed_cache: Arc<EmbedCache>,
 }
+
+/// Article embeddings kept in memory: `id → (updated_at unix secs, vector)`.
+type EmbedCache = std::sync::RwLock<std::collections::HashMap<i64, (i64, Vec<f32>)>>;
 
 /// SLA targets (minutes) for first response and resolution. From `TYPE0_SLA`.
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -108,6 +117,8 @@ impl AppState {
             session_ttl_secs: DEFAULT_SESSION_TTL_SECS,
             mailer: None,
             sla: None,
+            embedder: None,
+            embed_cache: Arc::new(EmbedCache::default()),
         }
     }
 
@@ -964,6 +975,8 @@ pub struct Config {
     pub smtp: Option<SmtpConfig>,
     /// Optional SLA targets for breach reporting. From `TYPE0_SLA` JSON.
     pub sla: Option<SlaConfig>,
+    /// Optional embedding provider for semantic search. From `TYPE0_EMBEDDINGS` JSON.
+    pub embeddings: Option<embeddings::EmbeddingConfig>,
     /// Optional first-admin bootstrap, `"email:password:Name"` (`TYPE0_SEED_AGENT`). Created as an
     /// `admin` on boot if that email has no agent yet; otherwise ignored.
     pub seed_agent: Option<(String, String, String)>,
@@ -1025,6 +1038,8 @@ struct FileConfig {
     smtp: Option<SmtpConfig>,
     #[serde(default)]
     sla: Option<SlaConfig>,
+    #[serde(default)]
+    embeddings: Option<embeddings::EmbeddingConfig>,
 }
 
 impl Default for FileConfig {
@@ -1040,6 +1055,7 @@ impl Default for FileConfig {
             webhooks: Vec::new(),
             smtp: None,
             sla: None,
+            embeddings: None,
         }
     }
 }
@@ -1104,6 +1120,13 @@ impl Config {
             }),
             Err(_) => file.sla,
         };
+        let embeddings = match std::env::var("TYPE0_EMBEDDINGS") {
+            Ok(j) => serde_json::from_str(&j).unwrap_or_else(|e| {
+                tracing::error!("invalid TYPE0_EMBEDDINGS JSON: {e} — keeping file value");
+                file.embeddings
+            }),
+            Err(_) => file.embeddings,
+        };
         let seed_agent = env_nonempty("TYPE0_SEED_AGENT")
             .or(file.seed_agent)
             .as_deref()
@@ -1122,6 +1145,7 @@ impl Config {
                 .unwrap_or(file.session_ttl_secs),
             smtp,
             sla,
+            embeddings,
             seed_agent,
         }
     }
@@ -1142,6 +1166,18 @@ pub async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     state.sla = cfg.sla.clone();
     if let Some(sla) = &cfg.sla {
         spawn_sla_monitor(state.clone(), sla.clone());
+    }
+    if let Some(ec) = &cfg.embeddings {
+        match ec.build() {
+            Some(e) => {
+                tracing::info!("semantic search enabled (embeddings: {})", e.name());
+                state.embedder = Some(Arc::new(e));
+            }
+            None => tracing::info!(
+                "embeddings provider '{}' not usable — search stays lexical (BM25)",
+                ec.provider
+            ),
+        }
     }
     if let Some(smtp) = &cfg.smtp {
         match mailer::Mailer::from_config(smtp) {

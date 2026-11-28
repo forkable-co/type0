@@ -55,8 +55,68 @@ struct HelpQuery {
     limit: Option<i64>,
 }
 
+/// Rank `candidates` by semantic similarity to `q` using the configured embedder, or `None` if no
+/// embedder is set or embedding fails (caller falls back to lexical). Article vectors are cached per
+/// server, keyed by `updated_at`, so only new/changed articles are embedded.
+async fn semantic_order(
+    st: &AppState,
+    q: &str,
+    candidates: &[type0_core::Article],
+) -> Option<Vec<usize>> {
+    let embedder = st.embedder.as_ref()?;
+    let qvec = embedder
+        .embed(&[q.to_string()])
+        .await
+        .ok()?
+        .into_iter()
+        .next()?;
+
+    // Which candidates lack a fresh cached vector?
+    let (missing_idx, missing_text): (Vec<usize>, Vec<String>) = {
+        let cache = st.embed_cache.read().unwrap();
+        candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| {
+                let fresh = cache
+                    .get(&a.id)
+                    .is_some_and(|(ts, _)| *ts == a.updated_at.unix_timestamp());
+                (!fresh).then(|| (i, format!("{}\n{}", a.title, a.body)))
+            })
+            .unzip()
+    };
+    if !missing_text.is_empty() {
+        if let Ok(vecs) = embedder.embed(&missing_text).await {
+            let mut cache = st.embed_cache.write().unwrap();
+            for (k, &i) in missing_idx.iter().enumerate() {
+                if let Some(v) = vecs.get(k) {
+                    cache.insert(
+                        candidates[i].id,
+                        (candidates[i].updated_at.unix_timestamp(), v.clone()),
+                    );
+                }
+            }
+        }
+    }
+
+    let cache = st.embed_cache.read().unwrap();
+    let mut scored: Vec<(usize, f32)> = candidates
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| {
+            cache
+                .get(&a.id)
+                .map(|(_, v)| (i, crate::search::cosine(&qvec, v)))
+        })
+        .filter(|(_, s)| *s > 0.01) // drop unrelated docs (orthogonal vectors)
+        .collect();
+    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    Some(scored.into_iter().map(|(i, _)| i).collect())
+}
+
 /// Public help-center search/list — only published articles are ever returned. With a query it ranks
-/// the corpus by relevance (BM25); without one it lists the most recent.
+/// the corpus by relevance (BM25, fused with semantic similarity when embeddings are enabled);
+/// without one it lists the most recent.
 async fn public_list_articles(
     State(st): State<AppState>,
     Query(h): Query<HelpQuery>,
@@ -83,11 +143,23 @@ async fn public_list_articles(
                         body: &a.body,
                     })
                     .collect();
+                let lex: Vec<usize> = crate::search::bm25_rank(q, &docs)
+                    .into_iter()
+                    .map(|(i, _)| i)
+                    .collect();
+                // Fuse with semantic ranking when embeddings are configured; otherwise lexical only.
+                let order = match semantic_order(&st, q, &candidates).await {
+                    Some(mut sem) => {
+                        sem.truncate(50); // only the closest semantic matches contribute
+                        crate::search::rrf_fuse(&[&lex, &sem], 60.0)
+                    }
+                    None => lex,
+                };
                 let limit = h.limit.unwrap_or(20).clamp(1, 100) as usize;
-                crate::search::bm25_rank(q, &docs)
+                order
                     .into_iter()
                     .take(limit)
-                    .map(|(i, _)| candidates[i].clone())
+                    .map(|i| candidates[i].clone())
                     .collect()
             }
             None => {
