@@ -5,10 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>type0 — agent</title>
 <link rel="stylesheet" href="/app/styles.css" />
+<script>
+  /* Apply saved theme before first paint to avoid a flash. */
+  (function () { try { var t = localStorage.getItem("type0_theme"); if (t === "dark" || t === "light") document.documentElement.setAttribute("data-theme", t); } catch (e) {} })();
+</script>
 </head>
 <body>
 <header>
-  <div class="brand">type0 <span class="muted">agent</span></div>
+  <div class="brand"><span class="wordmark">type0<span class="brand-dot">.</span></span><span class="brand-sub">agent</span></div>
   <nav class="viewnav">
     <button id="nav-queue" class="active">Queue</button>
     <button id="nav-overview">Overview</button>
@@ -18,16 +22,21 @@
     <button id="nav-audit">Audit</button>
   </nav>
   <div class="tokenbar">
-    <span id="login">
-      <input id="email" type="email" placeholder="email" autocomplete="username" />
-      <input id="password" type="password" placeholder="password" autocomplete="current-password" />
-      <button id="signin">Sign in</button>
-    </span>
+    <button id="theme-toggle" class="icon-btn" type="button" title="Toggle light / dark theme" aria-label="Toggle light or dark theme">◐</button>
     <span id="whoami" class="muted" hidden></span>
     <button id="signout" hidden>Sign out</button>
-    <span id="conn" class="muted"></span>
+    <span id="conn" class="muted conn"></span>
   </div>
 </header>
+<div id="login" class="login-shell">
+  <div class="login-card">
+    <div class="login-brand"><span class="wordmark">type0<span class="brand-dot">.</span></span></div>
+    <div class="login-title">Sign in to your desk</div>
+    <input id="email" type="email" placeholder="Email" autocomplete="username" />
+    <input id="password" type="password" placeholder="Password" autocomplete="current-password" />
+    <button id="signin" type="button">Sign in</button>
+  </div>
+</div>
 <main id="view-queue">
   <section id="queue">
     <div class="filters">
@@ -230,5 +239,18 @@
   </section>
 </main>
 <script src="/app/app.js"></script>
+<script>
+  /* Theme toggle — manual override wins over prefers-color-scheme; persisted. */
+  (function () {
+    var root = document.documentElement, btn = document.getElementById("theme-toggle");
+    function sys() { return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"; }
+    function cur() { return root.getAttribute("data-theme") || sys(); }
+    if (btn) btn.addEventListener("click", function () {
+      var next = cur() === "dark" ? "light" : "dark";
+      root.setAttribute("data-theme", next);
+      try { localStorage.setItem("type0_theme", next); } catch (e) {}
+    });
+  })();
+</script>
 </body>
 </html>
