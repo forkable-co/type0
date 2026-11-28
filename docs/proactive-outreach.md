@@ -149,9 +149,11 @@ Conversations gain a nullable `problem_id`. Migration adds `signals`, `problems`
 - **v2** (shipped) — **public status page** (`/status`, no auth, served + `GET /api/public/v1/status`)
   + Problem **publish toggle** + agent-authored **update timeline** with optional **broadcast** to the
   affected contacts' outreach conversations.
-- **v3** — the type0 self-health collector (access/audit log → internal Problems); gated auto-notify
-  for critical confirmed Problems; semantic grouping of `js_error`s via embeddings; the treemap map;
-  tie-in to per-category recurrence budget.
+- **v3** (self-health shipped) — the **type0 self-health collector**: the access-log middleware turns
+  type0's own 5xx responses and any response slower than `slow_ms` into internal Problems
+  (`source = "type0"`, no customer attribution), config-gated by `TYPE0_SELF_HEALTH` and deduped per
+  `(kind, route)` per minute. Still to do: gated auto-notify for critical confirmed Problems; semantic
+  grouping of `js_error`s via embeddings; the treemap map; per-category recurrence budget.
 
 ## Non-goals
 - type0 **consumes** signals; it is not a monitoring/APM/RUM system and won't collect telemetry itself.

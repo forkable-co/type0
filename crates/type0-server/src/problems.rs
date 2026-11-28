@@ -143,6 +143,68 @@ pub(crate) async fn ingest_signal(
     Ok((StatusCode::ACCEPTED, Json(updated)))
 }
 
+/// Raise/update an **internal** Problem from one of type0's own bad responses (self-health collector).
+/// Reuses the normal correlation path, tagged `source = "type0"`, with no customer attribution. Burst
+/// collapse: one signal per (kind, route) per minute via the dedup key. Best-effort (errors logged).
+pub(crate) async fn record_self_health(
+    st: &AppState,
+    kind: &str,
+    route: &str,
+    severity: &str,
+    status: u16,
+    ms: i64,
+) {
+    let bucket = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() / 60)
+        .unwrap_or(0);
+    let dedup_key = format!("type0:{kind}:{route}:{bucket}");
+    let problem = match st.store.find_open_problem(kind, route).await {
+        Ok(Some(p)) => p,
+        _ => {
+            let slug = format!(
+                "p-self-{}-{}",
+                crate::slugify(&format!("{kind} {route}")),
+                uuid::Uuid::new_v4().simple()
+            );
+            let title = format!("type0: {} on {}", human_kind(kind), route);
+            match st
+                .store
+                .create_problem(&slug, &title, kind, route, severity, Some("type0"))
+                .await
+            {
+                Ok(p) => p,
+                Err(e) => {
+                    tracing::warn!("self-health create_problem failed: {e}");
+                    return;
+                }
+            }
+        }
+    };
+    let meta = Some(format!(
+        "{{\"status\":{status},\"ms\":{ms},\"source\":\"self-health\"}}"
+    ));
+    if let Err(e) = st
+        .store
+        .record_signal(
+            problem.id,
+            NewSignal {
+                kind: kind.into(),
+                route: route.into(),
+                severity: severity.into(),
+                count: 1,
+                source: Some("type0".into()),
+                dedup_key,
+                meta,
+                contact_id: None,
+            },
+        )
+        .await
+    {
+        tracing::warn!("self-health record_signal failed: {e}");
+    }
+}
+
 fn human_kind(kind: &str) -> &str {
     match kind {
         "http_error" => "Errors",
