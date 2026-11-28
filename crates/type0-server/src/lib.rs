@@ -40,6 +40,79 @@ pub use webhook::WebhookSubscription;
 use axum::http::header::AUTHORIZATION;
 use axum::middleware;
 
+tokio::task_local! {
+    /// Client IP for the in-flight request, scoped by the access-log middleware so audit writes can
+    /// pick it up without every handler having to extract it.
+    static CLIENT_IP: Option<String>;
+}
+
+/// Best-effort client IP from proxy headers (`X-Forwarded-For` first hop, then `X-Real-IP`).
+fn client_ip(h: &HeaderMap) -> Option<String> {
+    h.get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            h.get("x-real-ip")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+}
+
+/// Access log + per-request IP scope. Logs one INFO line per request (method, path, status, latency,
+/// ip) and makes the IP available to [`audit`] via a task-local for the whole downstream future.
+async fn access_log(req: axum::extract::Request, next: middleware::Next) -> Response {
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let ip = client_ip(req.headers());
+    let started = std::time::Instant::now();
+    let res = CLIENT_IP.scope(ip.clone(), next.run(req)).await;
+    let ms = started.elapsed().as_millis();
+    tracing::info!(
+        target: "type0::access",
+        %method, path, status = res.status().as_u16(), ms,
+        ip = ip.as_deref().unwrap_or("-"),
+        "request"
+    );
+    res
+}
+
+/// Append an audit record for a state-changing action. Best-effort: a failure is logged, never
+/// surfaced to the caller. Actor and client IP are derived from the request context.
+pub(crate) async fn audit(
+    st: &AppState,
+    caller: &Caller,
+    action: &str,
+    entity_type: &str,
+    entity_id: Option<String>,
+    summary: Option<String>,
+) {
+    let (actor_kind, actor_id, actor_label) = match caller {
+        Caller::Service => ("service".to_string(), None, "service token".to_string()),
+        Caller::Agent(a) => (
+            "agent".to_string(),
+            Some(a.id),
+            format!("{} <{}>", a.name, a.email),
+        ),
+    };
+    let ip = CLIENT_IP.try_with(|v| v.clone()).ok().flatten();
+    let entry = NewAudit {
+        actor_kind,
+        actor_id,
+        actor_label,
+        action: action.to_string(),
+        entity_type: entity_type.to_string(),
+        entity_id,
+        summary,
+        ip,
+    };
+    if let Err(e) = st.store.record_audit(entry).await {
+        tracing::warn!("audit write failed for {action}: {e}");
+    }
+}
+
 /// A server→client event pushed over SSE (and, later, outbound webhooks).
 #[derive(Debug, Clone)]
 pub struct StreamEvent {
@@ -275,6 +348,7 @@ pub fn router(state: AppState) -> Router {
         .route("/me", get(auth::me))
         .route("/status", get(status))
         .route("/metrics", get(metrics))
+        .route("/audit", get(list_audit))
         .route("/intake/email", axum::routing::post(intake::email))
         .route("/agents", get(auth::list_agents).post(auth::create_agent))
         .route("/articles", get(list_articles).post(create_article))
@@ -473,6 +547,15 @@ async fn create_channel(
     };
     let created = st.store.create_channel(&channel).await?;
     reload_channels(&st).await;
+    audit(
+        &st,
+        &caller,
+        "channel.create",
+        "channel",
+        Some(created.token.clone()),
+        created.product.clone(),
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(channel_meta(&created))))
 }
 
@@ -486,6 +569,15 @@ async fn patch_channel(
     require_admin(&caller)?;
     let updated = st.store.update_channel(&token, patch).await?;
     reload_channels(&st).await;
+    audit(
+        &st,
+        &caller,
+        "channel.update",
+        "channel",
+        Some(token.clone()),
+        None,
+    )
+    .await;
     Ok(Json(channel_meta(&updated)))
 }
 
@@ -498,6 +590,15 @@ async fn delete_channel(
     require_admin(&caller)?;
     st.store.delete_channel(&token).await?;
     reload_channels(&st).await;
+    audit(
+        &st,
+        &caller,
+        "channel.delete",
+        "channel",
+        Some(token.clone()),
+        None,
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -590,6 +691,7 @@ struct NewArticleBody {
 
 async fn create_article(
     State(st): State<AppState>,
+    axum::Extension(caller): axum::Extension<Caller>,
     Json(b): Json<NewArticleBody>,
 ) -> ApiResult<impl IntoResponse> {
     if b.title.trim().is_empty() {
@@ -644,13 +746,32 @@ async fn create_article(
                 },
             )
             .await?;
+        audit(
+            &st,
+            &caller,
+            "article.create",
+            "article",
+            Some(updated.id.to_string()),
+            Some(format!("{} ({})", updated.title, updated.slug)),
+        )
+        .await;
         return Ok((StatusCode::CREATED, Json(updated)));
     }
+    audit(
+        &st,
+        &caller,
+        "article.create",
+        "article",
+        Some(article.id.to_string()),
+        Some(format!("{} ({})", article.title, article.slug)),
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(article)))
 }
 
 async fn patch_article(
     State(st): State<AppState>,
+    axum::Extension(caller): axum::Extension<Caller>,
     Path(id): Path<i64>,
     Json(mut patch): Json<type0_core::ArticlePatch>,
 ) -> ApiResult<impl IntoResponse> {
@@ -677,7 +798,17 @@ async fn patch_article(
         }
         patch.slug = Some(slug);
     }
-    Ok(Json(st.store.update_article(id, patch).await?))
+    let article = st.store.update_article(id, patch).await?;
+    audit(
+        &st,
+        &caller,
+        "article.update",
+        "article",
+        Some(article.id.to_string()),
+        Some(format!("{} ({})", article.title, article.slug)),
+    )
+    .await;
+    Ok(Json(article))
 }
 
 async fn delete_article(
@@ -686,7 +817,23 @@ async fn delete_article(
     Path(id): Path<i64>,
 ) -> ApiResult<impl IntoResponse> {
     require_admin(&caller)?;
+    // Capture identity before the row is gone, so the audit entry names what was deleted.
+    let summary = st
+        .store
+        .get_article(id)
+        .await
+        .ok()
+        .map(|a| format!("{} ({})", a.title, a.slug));
     st.store.delete_article(id).await?;
+    audit(
+        &st,
+        &caller,
+        "article.delete",
+        "article",
+        Some(id.to_string()),
+        summary,
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -776,10 +923,17 @@ async fn create_team(
             "a team with that name already exists",
         ));
     }
-    Ok((
-        StatusCode::CREATED,
-        Json(st.store.create_team(&b.name).await?),
-    ))
+    let team = st.store.create_team(&b.name).await?;
+    audit(
+        &st,
+        &caller,
+        "team.create",
+        "team",
+        Some(team.id.to_string()),
+        Some(team.name.clone()),
+    )
+    .await;
+    Ok((StatusCode::CREATED, Json(team)))
 }
 
 async fn list_team_members(
@@ -805,6 +959,15 @@ async fn add_team_member(
     st.store.get_team(id).await?;
     st.store.get_agent(b.agent_id).await?; // 404 if agent unknown
     st.store.add_team_member(id, b.agent_id).await?;
+    audit(
+        &st,
+        &caller,
+        "team.member_add",
+        "team",
+        Some(id.to_string()),
+        Some(format!("agent {}", b.agent_id)),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -815,7 +978,26 @@ async fn remove_team_member(
 ) -> ApiResult<impl IntoResponse> {
     require_admin(&caller)?;
     st.store.remove_team_member(id, agent_id).await?;
+    audit(
+        &st,
+        &caller,
+        "team.member_remove",
+        "team",
+        Some(id.to_string()),
+        Some(format!("agent {agent_id}")),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/v1/audit` — the audit trail (admin / service token only), newest first.
+async fn list_audit(
+    State(st): State<AppState>,
+    axum::Extension(caller): axum::Extension<Caller>,
+    Query(f): Query<AuditFilter>,
+) -> ApiResult<impl IntoResponse> {
+    require_admin(&caller)?;
+    Ok(Json(st.store.list_audit(f).await?))
 }
 
 /// Gate a mutation to an admin agent or the service token.
@@ -851,6 +1033,7 @@ async fn get_contact(
 
 async fn create_conversation(
     State(st): State<AppState>,
+    axum::Extension(caller): axum::Extension<Caller>,
     Json(new): Json<NewConversation>,
 ) -> ApiResult<impl IntoResponse> {
     let conv = st.store.create_conversation(new).await?;
@@ -860,6 +1043,15 @@ async fn create_conversation(
         None,
         serde_json::to_value(&conv).unwrap(),
     );
+    audit(
+        &st,
+        &caller,
+        "conversation.create",
+        "conversation",
+        Some(conv.id.to_string()),
+        Some(format!("on channel {}", conv.channel)),
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(conv)))
 }
 
@@ -879,6 +1071,7 @@ async fn list_conversations(
 
 async fn patch_conversation(
     State(st): State<AppState>,
+    axum::Extension(caller): axum::Extension<Caller>,
     Path(id): Path<i64>,
     Json(patch): Json<ConversationPatch>,
 ) -> ApiResult<impl IntoResponse> {
@@ -889,6 +1082,22 @@ async fn patch_conversation(
         None,
         serde_json::to_value(&conv).unwrap(),
     );
+    audit(
+        &st,
+        &caller,
+        "conversation.update",
+        "conversation",
+        Some(conv.id.to_string()),
+        Some(format!(
+            "status={:?} priority={:?} assignee={}",
+            conv.status,
+            conv.priority,
+            conv.assignee_id
+                .map(|a| a.to_string())
+                .unwrap_or_else(|| "none".into())
+        )),
+    )
+    .await;
     Ok(Json(conv))
 }
 
@@ -1343,7 +1552,7 @@ pub async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     // Periodically purge expired sessions (hourly).
     auth::spawn_session_cleanup(state.store.clone());
 
-    let app = router(state).layer(tower_http::trace::TraceLayer::new_for_http());
+    let app = router(state).layer(middleware::from_fn(access_log));
     let listener = tokio::net::TcpListener::bind(&cfg.bind_addr).await?;
     tracing::info!("type0-server listening on {}", cfg.bind_addr);
     axum::serve(listener, app).await?;

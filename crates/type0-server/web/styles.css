@@ -73,6 +73,15 @@ button:disabled { opacity: 0.4; cursor: not-allowed; filter: none; }
 .bd-row:last-child { border-bottom: 0; }
 .bd-n { font-weight: 700; }
 
+/* audit trail */
+#view-audit { flex: 1; display: block; overflow-y: auto; }
+#audit { padding: 18px 20px; }
+table.audit { border-collapse: collapse; width: 100%; max-width: 1100px; font-size: 13px; }
+table.audit th, table.audit td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.audit th { color: var(--muted); text-transform: uppercase; font-size: 11px; letter-spacing: .04em; }
+table.audit td.nowrap { white-space: nowrap; }
+table.audit tbody tr:hover { background: #1c2230; }
+
 /* help center */
 #view-kb { flex: 1; display: flex; min-height: 0; }
 #kb-list { width: 340px; border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }

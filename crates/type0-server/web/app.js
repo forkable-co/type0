@@ -203,13 +203,14 @@
   var kbCur = null; // id being edited, or null for a new article
 
   function showView(name) {
-    ["queue", "overview", "kb", "channels"].forEach(function (v) {
+    ["queue", "overview", "kb", "channels", "audit"].forEach(function (v) {
       $("view-" + v).hidden = name !== v;
       $("nav-" + v).className = name === v ? "active" : "";
     });
     if (name === "kb") loadArticles();
     if (name === "channels") loadChannelsAdmin();
     if (name === "overview") loadOverview();
+    if (name === "audit") loadAudit();
   }
 
   // ---- overview (desk metrics) ----
@@ -408,11 +409,41 @@
     });
   }
 
+  // ---- audit trail ----
+  function loadAudit() {
+    var body = $("audit-rows");
+    body.innerHTML = '<tr><td colspan="5" class="muted" style="padding:10px">loading…</td></tr>';
+    api("GET", "/api/v1/audit?limit=200").then(function (r) {
+      if (!r.ok) {
+        var msg = r.status === 403 ? "admin or service token required" : (r.status === 401 ? "sign in" : "error");
+        body.innerHTML = '<tr><td colspan="5" class="muted" style="padding:10px">' + msg + "</td></tr>";
+        return;
+      }
+      var rows = r.data || [];
+      if (!rows.length) { body.innerHTML = '<tr><td colspan="5" class="muted" style="padding:10px">no audit entries yet</td></tr>'; return; }
+      body.innerHTML = "";
+      rows.forEach(function (e) {
+        var tr = document.createElement("tr");
+        var when = new Date(e.at).toLocaleString();
+        var entity = esc(e.entity_type) + (e.entity_id ? " #" + esc(e.entity_id) : "");
+        tr.innerHTML =
+          '<td class="nowrap">' + esc(when) + "</td>" +
+          '<td>' + esc(e.actor_label) + '<div class="muted" style="font-size:11px">' + esc(e.actor_kind) + (e.ip ? " · " + esc(e.ip) : "") + "</div></td>" +
+          '<td><span class="chip ' + (/delete/.test(e.action) ? "urgent" : "open") + '">' + esc(e.action) + "</span></td>" +
+          "<td>" + entity + "</td>" +
+          '<td class="muted">' + esc(e.summary || "") + "</td>";
+        body.appendChild(tr);
+      });
+    });
+  }
+
   // ---- wiring ----
   $("nav-queue").onclick = function () { showView("queue"); };
   $("nav-overview").onclick = function () { showView("overview"); };
   $("nav-kb").onclick = function () { showView("kb"); };
   $("nav-channels").onclick = function () { showView("channels"); };
+  $("nav-audit").onclick = function () { showView("audit"); };
+  $("audit-refresh").onclick = loadAudit;
   $("ov-days").onchange = loadOverview;
   $("ch-new").onclick = newChannel;
   $("ch-save").onclick = saveChannel;

@@ -450,3 +450,21 @@ A background **breach monitor** (every `check_secs`, default 60) also fires an *
 A subscription receives it by listing `sla.breached` in `events` (or an empty `events` = all). Breaches
 are de-duplicated server-side, so a conversation is alerted at most once per kind (even across restarts).
 Per-priority targets, medians (vs. means), and a true deflection rate are future refinements.
+
+## 16. Audit trail & request logging
+
+Every **state-changing** Application-API call appends one immutable `audit_log` row: `at`, actor
+(`actor_kind` ∈ `agent`/`service`/`system`, `actor_id`, `actor_label`), `action` (a dotted verb like
+`article.delete`), `entity_type` + `entity_id`, a human `summary`, and best-effort client `ip` (from
+`X-Forwarded-For`/`X-Real-IP`). Covered actions: `article.{create,update,delete}`,
+`channel.{create,update,delete}`, `conversation.{create,update}`, `team.{create,member_add,member_remove}`,
+`agent.create`. (Message bodies are already persisted verbatim in `messages`, so per-message replies are
+not re-audited.) Writes are best-effort — an audit failure is logged but never fails the request.
+
+```
+GET /api/v1/audit?entity_type=&action=&actor_id=&limit=   (admin / service token; newest first)
+  → [ { id, at, actor_kind, actor_id, actor_label, action, entity_type, entity_id, summary, ip } ]
+```
+
+Separately, the server emits one INFO **access-log** line per HTTP request (target `type0::access`):
+method, path, status, latency-ms, and client ip.

@@ -407,3 +407,56 @@ pub struct ConversationFilter {
     /// Max rows to return. The store clamps this to a sane range (default 200).
     pub limit: Option<i64>,
 }
+
+/// A recorded mutation, for the audit trail (contract: accountability). Every state-changing
+/// Application-API call appends one of these: who did it, what they did, and to which object, so an
+/// action like a deleted article is always traceable to an actor and a time.
+#[derive(Debug, Clone, Serialize)]
+pub struct AuditEntry {
+    pub id: i64,
+    #[serde(with = "time::serde::rfc3339")]
+    pub at: OffsetDateTime,
+    /// `"agent"`, `"service"` (the operator/integration token), or `"system"`.
+    pub actor_kind: String,
+    /// Agent id when `actor_kind == "agent"`, else `None`.
+    pub actor_id: Option<i64>,
+    /// Human label for the actor (agent name/email, or `"service token"`).
+    pub actor_label: String,
+    /// Dotted action verb, e.g. `"article.delete"`, `"conversation.update"`, `"agent.create"`.
+    pub action: String,
+    /// The kind of object acted on, e.g. `"article"`, `"conversation"`, `"channel"`, `"agent"`.
+    pub entity_type: String,
+    /// The object's identifier (numeric id, slug, or token) as a string. `None` if not applicable.
+    pub entity_id: Option<String>,
+    /// Short human description of the change (e.g. the title/slug, or old→new status).
+    pub summary: Option<String>,
+    /// Best-effort client IP (from `X-Forwarded-For` / `X-Real-IP`), if known.
+    pub ip: Option<String>,
+}
+
+/// A new audit record to append (the store assigns `id` and `at`).
+#[derive(Debug, Clone)]
+pub struct NewAudit {
+    pub actor_kind: String,
+    pub actor_id: Option<i64>,
+    pub actor_label: String,
+    pub action: String,
+    pub entity_type: String,
+    pub entity_id: Option<String>,
+    pub summary: Option<String>,
+    pub ip: Option<String>,
+}
+
+/// Filters for reading the audit trail (admin only). All optional; newest first.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct AuditFilter {
+    /// Restrict to one entity type (e.g. `"article"`).
+    pub entity_type: Option<String>,
+    /// Restrict to one action verb (e.g. `"article.delete"`).
+    pub action: Option<String>,
+    /// Restrict to one actor (agent id).
+    pub actor_id: Option<i64>,
+    /// Max rows to return (store clamps to a sane range; default 200).
+    pub limit: Option<i64>,
+}

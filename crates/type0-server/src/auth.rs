@@ -250,5 +250,14 @@ pub(crate) async fn create_agent(
         .store
         .create_agent(&b.email, &b.name, &hash, &role)
         .await?;
+    crate::audit(
+        &st,
+        &caller,
+        "agent.create",
+        "agent",
+        Some(agent.id.to_string()),
+        Some(format!("{} <{}> ({})", agent.name, agent.email, agent.role)),
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(agent)))
 }
