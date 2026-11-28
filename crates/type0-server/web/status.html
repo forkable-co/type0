@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Status</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --line:#30363d; --fg:#e6edf3; --muted:#8b949e; --ok:#2ea043; --warn:#d29922; --bad:#da3633; --accent:#58a6ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.6 system-ui, sans-serif; }
+  .wrap { max-width:760px; margin:0 auto; padding:32px 20px 64px; }
+  h1 { font-size:1.6em; margin:0 0 .2em; }
+  .sub { color:var(--muted); margin:0 0 1.5em; }
+  .allok { background:#10251a; border:1px solid #1d3b2a; color:#7ee787; border-radius:10px; padding:14px 16px; }
+  .inc { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin:10px 0; }
+  .inc h3 { margin:0 0 4px; font-size:1.05em; }
+  .meta { color:var(--muted); font-size:.85em; }
+  .chip { font-size:.72rem; padding:1px 8px; border-radius:999px; border:1px solid var(--line); margin-left:6px; vertical-align:middle; }
+  .critical { color:#fff; background:var(--bad); border-color:var(--bad); }
+  .warn { color:var(--warn); } .info { color:var(--muted); }
+  .resolved { color:var(--ok); } .open, .mitigating { color:var(--accent); }
+  a { color:var(--accent); text-decoration:none; } a:hover { text-decoration:underline; }
+  .updates { margin-top:12px; border-top:1px solid var(--line); padding-top:10px; }
+  .upd { padding:8px 0; border-bottom:1px solid var(--line); }
+  .upd:last-child { border-bottom:0; }
+  .upd .meta { font-size:.8em; }
+  .upd .body :first-child { margin-top:.2em; } .upd .body :last-child { margin-bottom:0; }
+  .back { display:inline-block; margin-bottom:1em; }
+  code { background:#262c36; padding:.1em .35em; border-radius:4px; font-size:.9em; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Service status</h1>
+  <p class="sub" id="sub">Loading…</p>
+  <div id="list"></div>
+</div>
+<script>
+  var $ = function (id) { return document.getElementById(id); };
+  function esc(s) { var d = document.createElement("div"); d.textContent = s == null ? "" : s; return d.innerHTML; }
+  function sevClass(s) { return s === "critical" ? "critical" : (s === "warn" ? "warn" : "info"); }
+  function fmt(iso) { try { return new Date(iso).toLocaleString(); } catch (e) { return iso; } }
+
+  function route() {
+    var m = location.hash.match(/^#\/([^/]+)$/);
+    if (m) showIncident(decodeURIComponent(m[1])); else showList();
+  }
+  function showList() {
+    fetch("/api/public/v1/status").then(function (r) { return r.json(); }).then(function (rows) {
+      $("sub").textContent = rows.length ? "Current and recent incidents." : "";
+      var el = $("list");
+      if (!rows.length) { el.innerHTML = '<div class="allok">✓ All systems operational.</div>'; return; }
+      el.innerHTML = rows.map(function (p) {
+        return '<div class="inc"><h3><a href="#/' + encodeURIComponent(p.slug) + '">' + esc(p.title) +
+          '</a><span class="chip ' + sevClass(p.severity) + '">' + esc(p.severity) + '</span>' +
+          '<span class="chip ' + esc(p.status) + '">' + esc(p.status) + '</span></h3>' +
+          '<div class="meta">' + esc(p.route) + ' · ' + p.affected_count + ' affected · updated ' + fmt(p.last_seen) + "</div></div>";
+      }).join("");
+    }).catch(function () { $("sub").textContent = "Could not load status."; });
+  }
+  function showIncident(slug) {
+    fetch("/api/public/v1/status/" + encodeURIComponent(slug)).then(function (r) {
+      if (!r.ok) throw new Error("not found");
+      return r.json();
+    }).then(function (p) {
+      $("sub").innerHTML = '<a class="back" href="#/">← all incidents</a>';
+      var ups = (p.updates || []).map(function (u) {
+        return '<div class="upd"><div class="meta">' + fmt(u.created_at) + (u.author ? " · " + esc(u.author) : "") +
+          '</div><div class="body">' + u.body_html + "</div></div>";
+      }).join("") || '<p class="meta">No updates yet.</p>';
+      $("list").innerHTML = '<div class="inc"><h3>' + esc(p.title) +
+        '<span class="chip ' + sevClass(p.severity) + '">' + esc(p.severity) + '</span>' +
+        '<span class="chip ' + esc(p.status) + '">' + esc(p.status) + '</span></h3>' +
+        '<div class="meta">' + esc(p.route) + ' · since ' + fmt(p.first_seen) + '</div>' +
+        '<div class="updates">' + ups + "</div></div>";
+    }).catch(function () { location.hash = "#/"; });
+  }
+  window.addEventListener("hashchange", route);
+  route();
+</script>
+</body>
+</html>

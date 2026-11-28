@@ -28,6 +28,9 @@ pub(crate) fn router() -> Router<AppState> {
             "/api/public/v1/help/articles/{slug}",
             get(public_get_article),
         )
+        // Public status page — Problems an operator has published, no auth.
+        .route("/api/public/v1/status", get(public_list_problems))
+        .route("/api/public/v1/status/{slug}", get(public_get_problem))
         .route(base, post(create_contact))
         .route(
             &format!("{base}/{{source_id}}/conversations"),
@@ -197,6 +200,60 @@ async fn public_get_article(
         article: a,
         body_html,
     }))
+}
+
+/// RFC3339 string for a timestamp (the raw `OffsetDateTime` would serialize as an array in `json!`).
+fn iso(t: time::OffsetDateTime) -> String {
+    t.format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default()
+}
+
+/// `GET /api/public/v1/status` — Problems the operator has published, newest activity first. A slim,
+/// secret-free view: no affected contacts or raw signals, just the public incident list.
+async fn public_list_problems(State(st): State<AppState>) -> ApiResult<impl IntoResponse> {
+    let problems = st.store.list_public_problems().await?;
+    let out: Vec<_> = problems
+        .iter()
+        .map(|p| {
+            json!({
+                "slug": p.slug, "title": p.title, "kind": p.kind, "route": p.route,
+                "status": p.status, "severity": p.severity, "affected_count": p.affected_count,
+                "last_seen": iso(p.last_seen), "first_seen": iso(p.first_seen),
+            })
+        })
+        .collect();
+    Ok(Json(out))
+}
+
+/// `GET /api/public/v1/status/{slug}` — one published Problem plus its update timeline (rendered to
+/// safe HTML). 404 if the Problem isn't public.
+async fn public_get_problem(
+    State(st): State<AppState>,
+    Path(slug): Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    let p = st
+        .store
+        .get_public_problem(&slug)
+        .await
+        .map_err(|_| ApiError::not_found("status"))?;
+    let updates: Vec<_> = st
+        .store
+        .list_problem_updates(p.id)
+        .await?
+        .iter()
+        .map(|u| {
+            json!({
+                "id": u.id, "author": u.author, "created_at": iso(u.created_at),
+                "body_html": crate::markdown::to_html(&u.body),
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "slug": p.slug, "title": p.title, "kind": p.kind, "route": p.route,
+        "status": p.status, "severity": p.severity,
+        "first_seen": iso(p.first_seen), "last_seen": iso(p.last_seen),
+        "updates": updates,
+    })))
 }
 
 /// Resolve `source_id` to its session and confirm it belongs to this channel.

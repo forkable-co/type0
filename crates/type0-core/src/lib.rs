@@ -485,6 +485,8 @@ pub struct Problem {
     pub affected_count: i64,
     /// Total occurrences reported across signals.
     pub occurrences: i64,
+    /// Whether this Problem is shown on the public status page.
+    pub public: bool,
     /// The product/channel token the signals came from, if any.
     pub product: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
@@ -531,4 +533,17 @@ pub struct AffectedContact {
     #[serde(flatten)]
     pub contact: Contact,
     pub outreach_conversation_id: Option<i64>,
+}
+
+/// A timeline entry on a Problem — an agent-authored status update, shown on the public status page
+/// and optionally broadcast to the affected contacts' outreach conversations.
+#[derive(Debug, Clone, Serialize)]
+pub struct ProblemUpdate {
+    pub id: i64,
+    pub problem_id: i64,
+    /// Markdown body (rendered to safe HTML for the public page).
+    pub body: String,
+    pub author: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
 }

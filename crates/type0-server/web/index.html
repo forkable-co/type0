@@ -208,6 +208,7 @@
             <option value="mitigating">mitigating</option>
             <option value="resolved">resolved</option>
           </select>
+          <label class="kb-pub"><input id="prob-public" type="checkbox" /> on status page</label>
           <button id="prob-reach">Reach out</button>
         </div>
       </div>
@@ -216,6 +217,15 @@
         <thead><tr><th>Affected contact</th><th>Identifier</th><th>Outreach</th></tr></thead>
         <tbody id="prob-affected"></tbody>
       </table>
+      <div class="kb-row" style="flex-direction:column;gap:6px">
+        <textarea id="prob-update" placeholder="Post a status update (Markdown)… shown on /status when the problem is published" style="min-height:70px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:8px;font:inherit"></textarea>
+        <div class="kb-actions">
+          <button id="prob-post-update">Post update</button>
+          <label class="kb-pub"><input id="prob-broadcast" type="checkbox" /> broadcast to affected</label>
+          <span id="prob-update-status" class="muted"></span>
+        </div>
+      </div>
+      <div id="prob-updates"></div>
     </div>
   </section>
 </main>
