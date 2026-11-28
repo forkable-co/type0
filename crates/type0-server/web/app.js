@@ -354,7 +354,28 @@
     bits.push(a.visibility === "internal" ? "internal" : "public");
     bits.push(a.published ? "live" : "draft");
     $("kb-read-sub").textContent = bits.join(" · ");
+    // How current the page is — bumped on every edit (and every kariz re-publish).
+    var up = $("kb-read-updated");
+    if (a.updated_at) {
+      var d = new Date(a.updated_at);
+      up.textContent = "Updated " + d.toLocaleString() + " (" + relTime(d) + ")";
+      up.title = "Last edited " + d.toString();
+      up.hidden = false;
+    } else {
+      up.hidden = true;
+    }
     $("kb-read-body").innerHTML = a.body_html || "<p class='muted'>(empty)</p>";
+  }
+  // Compact "x ago" / "in x" relative time from a Date.
+  function relTime(d) {
+    var s = Math.round((Date.now() - d.getTime()) / 1000);
+    var fut = s < 0; s = Math.abs(s);
+    var u = [["year", 31536000], ["month", 2592000], ["day", 86400], ["hour", 3600], ["minute", 60]];
+    for (var i = 0; i < u.length; i++) {
+      var n = Math.floor(s / u[i][1]);
+      if (n >= 1) { var t = n + " " + u[i][0] + (n > 1 ? "s" : ""); return fut ? "in " + t : t + " ago"; }
+    }
+    return "just now";
   }
   function fillForm(a) {
     $("kb-empty").hidden = true; $("kb-read").hidden = true; $("kb-form").hidden = false;
