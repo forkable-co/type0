@@ -143,13 +143,15 @@ Conversations gain a nullable `problem_id`. Migration adds `signals`, `problems`
 
 ## Phasing
 
-- **v1** — `Signal` ingest + `Problem` correlation + the Problems view + **agent-gated outreach**
-  (opens conversations) + **signed-identity attribution**. **care0's monitoring is the first caller**;
-  dogfood the full loop.
-- **v2** — public status page + Problem-update broadcasts + the type0 self-health collector (access/
-  audit log → internal Problems).
-- **v3** — gated auto-notify for critical confirmed Problems; semantic grouping of `js_error`s via
-  embeddings; the treemap map; tie-in to per-category recurrence budget.
+- **v1** (shipped) — `Signal` ingest + `Problem` correlation + the Problems view + **agent-gated
+  outreach** (opens conversations) + **signed-identity attribution**. care0's monitoring is the first
+  caller.
+- **v2** (shipped) — **public status page** (`/status`, no auth, served + `GET /api/public/v1/status`)
+  + Problem **publish toggle** + agent-authored **update timeline** with optional **broadcast** to the
+  affected contacts' outreach conversations.
+- **v3** — the type0 self-health collector (access/audit log → internal Problems); gated auto-notify
+  for critical confirmed Problems; semantic grouping of `js_error`s via embeddings; the treemap map;
+  tie-in to per-category recurrence budget.
 
 ## Non-goals
 - type0 **consumes** signals; it is not a monitoring/APM/RUM system and won't collect telemetry itself.

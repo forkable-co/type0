@@ -484,11 +484,16 @@
     probCur = id;
     api("GET", "/api/v1/problems/" + id).then(function (r) {
       if (!r.ok) return;
-      var p = r.data.problem, affected = r.data.affected || [];
+      var p = r.data.problem, affected = r.data.affected || [], updates = r.data.updates || [];
       $("prob-empty").hidden = true; $("prob-view").hidden = false;
       $("prob-title").textContent = p.title;
       $("prob-sub").textContent = [p.route, p.severity, p.status, p.affected_count + " affected", p.occurrences + " occurrences"].join(" · ");
       $("prob-status").value = p.status;
+      $("prob-public").checked = !!p.public;
+      var up = $("prob-updates");
+      up.innerHTML = updates.length ? ('<h3 style="font-size:13px;color:var(--muted);text-transform:uppercase;margin:1em 0 .3em">Status updates</h3>' + updates.map(function (u) {
+        return '<div style="border-bottom:1px solid var(--line);padding:6px 0"><div class="muted" style="font-size:12px">' + esc(new Date(u.created_at).toLocaleString()) + (u.author ? " · " + esc(u.author) : "") + "</div>" + esc(u.body) + "</div>";
+      }).join("")) : "";
       var pending = affected.filter(function (a) { return !a.outreach_conversation_id; }).length;
       $("prob-reach").textContent = pending ? ("Reach out to " + pending) : "All reached";
       $("prob-reach").disabled = pending === 0;
@@ -527,6 +532,22 @@
     if (!probCur) return;
     api("PATCH", "/api/v1/problems/" + probCur, { status: $("prob-status").value }).then(function (r) {
       if (r.ok) openProblem(probCur);
+    });
+  };
+  $("prob-public").onchange = function () {
+    if (!probCur) return;
+    api("PATCH", "/api/v1/problems/" + probCur, { public: $("prob-public").checked }).then(function (r) {
+      if (!r.ok) $("prob-public").checked = !$("prob-public").checked;
+    });
+  };
+  $("prob-post-update").onclick = function () {
+    if (!probCur) return;
+    var body = $("prob-update").value.trim();
+    if (!body) { $("prob-update-status").textContent = "write something first"; return; }
+    $("prob-update-status").textContent = "posting…";
+    api("POST", "/api/v1/problems/" + probCur + "/updates", { body: body, broadcast: $("prob-broadcast").checked }).then(function (r) {
+      if (r.ok) { $("prob-update").value = ""; $("prob-update-status").textContent = "posted" + (r.data.broadcast_to ? (" · broadcast to " + r.data.broadcast_to) : ""); openProblem(probCur); }
+      else { $("prob-update-status").textContent = r.status === 401 ? "sign in" : "error"; }
     });
   };
   $("ov-days").onchange = loadOverview;

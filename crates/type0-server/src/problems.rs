@@ -168,7 +168,10 @@ pub(crate) async fn get_problem(
 ) -> ApiResult<impl IntoResponse> {
     let problem = st.store.get_problem(id).await?;
     let affected = st.store.affected_contacts(id).await?;
-    Ok(Json(json!({ "problem": problem, "affected": affected })))
+    let updates = st.store.list_problem_updates(id).await?;
+    Ok(Json(
+        json!({ "problem": problem, "affected": affected, "updates": updates }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -250,10 +253,14 @@ pub(crate) async fn reach_out(
 
 #[derive(Deserialize)]
 pub(crate) struct ProblemPatch {
-    status: String,
+    #[serde(default)]
+    status: Option<String>,
+    /// Show/hide the Problem on the public status page.
+    #[serde(default)]
+    public: Option<bool>,
 }
 
-/// `PATCH /api/v1/problems/{id}` — change status (e.g. `mitigating`, `resolved`).
+/// `PATCH /api/v1/problems/{id}` — change status and/or publish to the status page.
 pub(crate) async fn patch_problem(
     State(st): State<AppState>,
     Extension(caller): Extension<Caller>,
@@ -261,22 +268,98 @@ pub(crate) async fn patch_problem(
     Json(b): Json<ProblemPatch>,
 ) -> ApiResult<impl IntoResponse> {
     const STATUSES: &[&str] = &["watching", "open", "mitigating", "resolved"];
-    if !STATUSES.contains(&b.status.as_str()) {
+    let mut problem = st.store.get_problem(id).await?;
+    let mut changed = Vec::new();
+    if let Some(status) = &b.status {
+        if !STATUSES.contains(&status.as_str()) {
+            return Err(ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "unprocessable",
+                "status must be watching | open | mitigating | resolved",
+            ));
+        }
+        problem = st.store.update_problem_status(id, status).await?;
+        changed.push(format!("status={status}"));
+    }
+    if let Some(public) = b.public {
+        problem = st.store.set_problem_public(id, public).await?;
+        changed.push(format!("public={public}"));
+    }
+    if !changed.is_empty() {
+        audit(
+            &st,
+            &caller,
+            "problem.update",
+            "problem",
+            Some(id.to_string()),
+            Some(changed.join(" ")),
+        )
+        .await;
+    }
+    Ok(Json(problem))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct UpdateBody {
+    body: String,
+    /// Also post this update into each affected contact's outreach conversation.
+    #[serde(default)]
+    broadcast: bool,
+}
+
+/// `POST /api/v1/problems/{id}/updates` — append a status update to a Problem's timeline (shown on the
+/// public status page), optionally broadcasting it to the affected contacts' outreach conversations.
+pub(crate) async fn post_update(
+    State(st): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<i64>,
+    Json(b): Json<UpdateBody>,
+) -> ApiResult<impl IntoResponse> {
+    if b.body.trim().is_empty() {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "unprocessable",
-            "status must be watching | open | mitigating | resolved",
+            "update body is required",
         ));
     }
-    let problem = st.store.update_problem_status(id, &b.status).await?;
+    let author = match &caller {
+        Caller::Agent(a) => Some(a.name.clone()),
+        Caller::Service => None,
+    };
+    let update = st
+        .store
+        .add_problem_update(id, b.body.trim(), author.as_deref())
+        .await?;
+
+    let mut broadcast_to = 0usize;
+    if b.broadcast {
+        for a in st.store.affected_contacts(id).await? {
+            if let Some(conv_id) = a.outreach_conversation_id {
+                st.store
+                    .create_message(
+                        conv_id,
+                        NewMessage {
+                            content: b.body.trim().to_string(),
+                            message_type: MessageType::Outgoing,
+                            private: false,
+                        },
+                    )
+                    .await?;
+                st.publish(conv_id, "message.created", None, serde_json::Value::Null);
+                broadcast_to += 1;
+            }
+        }
+    }
     audit(
         &st,
         &caller,
-        "problem.update",
+        "problem.post_update",
         "problem",
         Some(id.to_string()),
-        Some(format!("status={}", b.status)),
+        Some(format!("update #{} broadcast_to={broadcast_to}", update.id)),
     )
     .await;
-    Ok(Json(problem))
+    Ok(Json(
+        json!({ "update": update, "broadcast_to": broadcast_to }),
+    ))
 }

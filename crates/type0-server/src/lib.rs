@@ -361,6 +361,10 @@ pub fn router(state: AppState) -> Router {
             "/problems/{id}/reach-out",
             axum::routing::post(problems::reach_out),
         )
+        .route(
+            "/problems/{id}/updates",
+            axum::routing::post(problems::post_update),
+        )
         .route("/intake/email", axum::routing::post(intake::email))
         .route("/agents", get(auth::list_agents).post(auth::create_agent))
         .route("/articles", get(list_articles).post(create_article))
@@ -415,6 +419,8 @@ pub fn router(state: AppState) -> Router {
         .route("/app", get(serve_app_html))
         .route("/app/app.js", get(serve_app_js))
         .route("/app/styles.css", get(serve_app_css))
+        // Public status page (no auth) — reads the public status API.
+        .route("/status", get(serve_status_html))
         .nest("/api/v1", api)
         .merge(public::router())
         .with_state(state)
@@ -446,6 +452,9 @@ async fn serve_app_css() -> impl IntoResponse {
         [(axum::http::header::CONTENT_TYPE, "text/css")],
         include_str!("../web/styles.css"),
     )
+}
+async fn serve_status_html() -> impl IntoResponse {
+    axum::response::Html(include_str!("../web/status.html"))
 }
 
 /// Extract the `Authorization: Bearer <token>` value, if present.
