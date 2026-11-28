@@ -6,7 +6,7 @@
 use crate::{ApiError, ApiResult, AppState};
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, Method, StatusCode},
     response::{
         sse::{Event, Sse},
         IntoResponse,
@@ -14,6 +14,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use tower_http::cors::{Any, CorsLayer};
 use serde::Deserialize;
 use serde_json::json;
 use std::convert::Infallible;
@@ -53,6 +54,20 @@ pub(crate) fn router() -> Router<AppState> {
             &format!("{base}/{{source_id}}/conversations/{{cid}}/csat"),
             post(submit_csat),
         )
+        // The widget runs embedded in arbitrary host-app origins, so the public client API must be
+        // reachable cross-origin. These endpoints carry no cookies/credentials (contact sessions use
+        // an opaque source_id and the SSE stream a query stream_token), so a wildcard origin is safe.
+        .layer(public_cors())
+}
+
+/// Permissive CORS for the public client API (widget ↔ type0). Credential-less by design, so any
+/// origin may call it; only the methods and the one request header the widget actually sends are
+/// allowed. Scoped to this router — the authenticated `/api/v1` app API is unaffected.
+fn public_cors() -> CorsLayer {
+    CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([Method::GET, Method::POST])
+        .allow_headers([header::CONTENT_TYPE])
 }
 
 #[derive(Deserialize, Default)]
