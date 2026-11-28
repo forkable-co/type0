@@ -11,7 +11,9 @@ use std::time::Duration;
 /// Configuration for the embedding provider (`TYPE0_EMBEDDINGS` JSON / `[embeddings]` TOML).
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct EmbeddingConfig {
-    /// `"mock"` | `"openai"` (anything else / absent ⇒ semantic search off).
+    /// `"mock"`, or an OpenAI-compatible endpoint: `"openai"` | `"openai-compatible"` | `"vllm"` |
+    /// `"ollama"` | `"local"` (the latter reached via `base_url`, with an optional key). Anything
+    /// else / absent ⇒ semantic search off.
     pub provider: String,
     #[serde(default)]
     pub model: Option<String>,
@@ -27,17 +29,21 @@ impl EmbeddingConfig {
     pub fn build(&self) -> Option<Embedder> {
         match self.provider.trim() {
             "mock" => Some(Embedder::Mock),
-            "openai" => {
-                let api_key = self.api_key.clone().filter(|s| !s.trim().is_empty())?;
+            // Any OpenAI-compatible `/v1/embeddings` endpoint — OpenAI itself, or a self-hosted server
+            // (vLLM, Ollama, LM Studio, a gateway) reached via `base_url`. The API key is optional:
+            // local endpoints are often unauthenticated. A non-OpenAI provider must name its endpoint.
+            "openai" | "openai-compatible" | "vllm" | "ollama" | "local" => {
+                let api_key = self.api_key.clone().filter(|s| !s.trim().is_empty());
                 let model = self
                     .model
                     .clone()
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| "text-embedding-3-small".into());
-                let base_url = self
-                    .base_url
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
+                let base_url = self.base_url.clone().filter(|s| !s.trim().is_empty());
+                if self.provider.trim() != "openai" && base_url.is_none() {
+                    return None; // a compatible endpoint has no sensible default URL
+                }
+                let base_url = base_url
                     .unwrap_or_else(|| "https://api.openai.com/v1".into())
                     .trim_end_matches('/')
                     .to_string();
@@ -114,10 +120,11 @@ fn client() -> reqwest::Client {
         .expect("reqwest client")
 }
 
-/// Any OpenAI-compatible `/v1/embeddings` endpoint.
+/// Any OpenAI-compatible `/v1/embeddings` endpoint. `api_key` is optional (unauthenticated local
+/// servers).
 pub struct OpenAiEmbedder {
     client: reqwest::Client,
-    api_key: String,
+    api_key: Option<String>,
     model: String,
     base_url: String,
 }
@@ -125,14 +132,14 @@ pub struct OpenAiEmbedder {
 impl OpenAiEmbedder {
     async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
         let body = serde_json::json!({ "model": self.model, "input": texts });
-        let resp = self
+        let mut req = self
             .client
             .post(format!("{}/embeddings", self.base_url))
-            .bearer_auth(&self.api_key)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
+            .json(&body);
+        if let Some(key) = &self.api_key {
+            req = req.bearer_auth(key);
+        }
+        let resp = req.send().await.map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
             return Err(format!("embeddings HTTP {}", resp.status()));
         }
@@ -149,5 +156,46 @@ impl OpenAiEmbedder {
             out.push(emb);
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(provider: &str, base_url: Option<&str>, key: Option<&str>) -> EmbeddingConfig {
+        EmbeddingConfig {
+            provider: provider.into(),
+            model: None,
+            api_key: key.map(Into::into),
+            base_url: base_url.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn local_vllm_builds_without_a_key() {
+        // A keyless, self-hosted OpenAI-compatible endpoint (e.g. vLLM over Tailscale).
+        let e = cfg("vllm", Some("http://box:8000/v1"), None).build();
+        match e {
+            Some(Embedder::OpenAi(o)) => {
+                assert_eq!(o.base_url, "http://box:8000/v1");
+                assert!(o.api_key.is_none(), "no auth header for keyless endpoint");
+            }
+            _ => panic!("expected OpenAi embedder"),
+        }
+    }
+
+    #[test]
+    fn compatible_provider_requires_base_url_but_openai_defaults() {
+        assert!(
+            cfg("vllm", None, None).build().is_none(),
+            "no endpoint → off"
+        );
+        // "openai" alone still defaults to the public endpoint.
+        assert!(matches!(
+            cfg("openai", None, Some("sk-x")).build(),
+            Some(Embedder::OpenAi(_))
+        ));
+        assert!(cfg("nonsense", None, None).build().is_none());
     }
 }
