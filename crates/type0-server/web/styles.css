@@ -73,6 +73,15 @@ button:disabled { opacity: 0.4; cursor: not-allowed; filter: none; }
 .bd-row:last-child { border-bottom: 0; }
 .bd-n { font-weight: 700; }
 
+/* problems (proactive outreach) */
+#view-problems { flex: 1; display: flex; min-height: 0; }
+#prob-list { width: 340px; border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+#prob-items { list-style: none; margin: 0; padding: 0; overflow-y: auto; }
+#prob-items li { padding: 10px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
+#prob-items li:hover, #prob-items li.sel { background: #1c2230; }
+#prob-detail { flex: 1; display: flex; flex-direction: column; min-height: 0; padding: 14px; gap: 10px; overflow-y: auto; }
+#prob-view { display: flex; flex-direction: column; gap: 12px; }
+
 /* audit trail */
 #view-audit { flex: 1; display: block; overflow-y: auto; }
 #audit { padding: 18px 20px; }

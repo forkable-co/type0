@@ -28,6 +28,7 @@ mod embeddings;
 mod intake;
 mod mailer;
 mod markdown;
+mod problems;
 mod public;
 mod routing;
 mod search;
@@ -349,6 +350,17 @@ pub fn router(state: AppState) -> Router {
         .route("/status", get(status))
         .route("/metrics", get(metrics))
         .route("/audit", get(list_audit))
+        // Proactive outreach: telemetry signals → problems → agent-gated outreach.
+        .route("/signals", axum::routing::post(problems::ingest_signal))
+        .route("/problems", get(problems::list_problems))
+        .route(
+            "/problems/{id}",
+            get(problems::get_problem).patch(problems::patch_problem),
+        )
+        .route(
+            "/problems/{id}/reach-out",
+            axum::routing::post(problems::reach_out),
+        )
         .route("/intake/email", axum::routing::post(intake::email))
         .route("/agents", get(auth::list_agents).post(auth::create_agent))
         .route("/articles", get(list_articles).post(create_article))

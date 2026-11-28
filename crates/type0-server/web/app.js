@@ -203,7 +203,7 @@
   var kbCur = null; // id being edited, or null for a new article
 
   function showView(name) {
-    ["queue", "overview", "kb", "channels", "audit"].forEach(function (v) {
+    ["queue", "overview", "kb", "channels", "problems", "audit"].forEach(function (v) {
       $("view-" + v).hidden = name !== v;
       $("nav-" + v).className = name === v ? "active" : "";
     });
@@ -211,6 +211,7 @@
     if (name === "channels") loadChannelsAdmin();
     if (name === "overview") loadOverview();
     if (name === "audit") loadAudit();
+    if (name === "problems") loadProblems();
   }
 
   // ---- overview (desk metrics) ----
@@ -458,6 +459,60 @@
     });
   }
 
+  // ---- problems (proactive outreach) ----
+  var probCur = null;
+  function probAge(iso) { return relTime(new Date(iso)); }
+  function loadProblems() {
+    var ul = $("prob-items"); ul.innerHTML = "";
+    api("GET", "/api/v1/problems?limit=200").then(function (r) {
+      if (!r.ok) { ul.appendChild(Object.assign(document.createElement("li"), { textContent: r.status === 401 ? "sign in" : "error" })); return; }
+      var rows = r.data || [];
+      if (!rows.length) { ul.appendChild(Object.assign(document.createElement("li"), { className: "muted", textContent: "no open problems" })); return; }
+      rows.forEach(function (p) {
+        var li = document.createElement("li");
+        if (p.id === probCur) li.className = "sel";
+        var sevChip = p.severity === "critical" ? "urgent" : (p.severity === "warn" ? "high" : "snoozed");
+        li.innerHTML = '<div class="row-top"><span>' + esc(p.title) + '</span>' +
+          '<span class="chip ' + sevChip + '">' + esc(p.severity) + "</span></div>" +
+          '<div class="row-sub">' + esc(p.route) + ' · ' + p.affected_count + ' affected · ' + p.occurrences + ' hits · ' + esc(probAge(p.last_seen)) + "</div>";
+        li.onclick = function () { openProblem(p.id); };
+        ul.appendChild(li);
+      });
+    });
+  }
+  function openProblem(id) {
+    probCur = id;
+    api("GET", "/api/v1/problems/" + id).then(function (r) {
+      if (!r.ok) return;
+      var p = r.data.problem, affected = r.data.affected || [];
+      $("prob-empty").hidden = true; $("prob-view").hidden = false;
+      $("prob-title").textContent = p.title;
+      $("prob-sub").textContent = [p.route, p.severity, p.status, p.affected_count + " affected", p.occurrences + " occurrences"].join(" · ");
+      $("prob-status").value = p.status;
+      var pending = affected.filter(function (a) { return !a.outreach_conversation_id; }).length;
+      $("prob-reach").textContent = pending ? ("Reach out to " + pending) : "All reached";
+      $("prob-reach").disabled = pending === 0;
+      $("prob-reach-status").textContent = "";
+      var body = $("prob-affected"); body.innerHTML = "";
+      if (!affected.length) { body.innerHTML = '<tr><td colspan="3" class="muted" style="padding:10px">No attributed contacts yet (signals arrived without a verified identity).</td></tr>'; }
+      affected.forEach(function (a) {
+        var tr = document.createElement("tr");
+        var reached = a.outreach_conversation_id ? ('<span class="chip open">#' + a.outreach_conversation_id + "</span>") : '<span class="muted">—</span>';
+        tr.innerHTML = "<td>" + esc(a.name || a.identifier || ("contact " + a.id)) + "</td><td class='muted'>" + esc(a.identifier || "") + "</td><td>" + reached + "</td>";
+        body.appendChild(tr);
+      });
+      loadProblems();
+    });
+  }
+  function reachOut() {
+    if (!probCur) return;
+    $("prob-reach-status").textContent = "opening conversations…";
+    api("POST", "/api/v1/problems/" + probCur + "/reach-out", {}).then(function (r) {
+      if (r.ok) { $("prob-reach-status").textContent = "opened " + r.data.opened + " conversation(s)"; openProblem(probCur); }
+      else { $("prob-reach-status").textContent = r.status === 401 ? "sign in" : "error"; }
+    });
+  }
+
   // ---- wiring ----
   $("nav-queue").onclick = function () { showView("queue"); };
   $("nav-overview").onclick = function () { showView("overview"); };
@@ -465,6 +520,15 @@
   $("nav-channels").onclick = function () { showView("channels"); };
   $("nav-audit").onclick = function () { showView("audit"); };
   $("audit-refresh").onclick = loadAudit;
+  $("nav-problems").onclick = function () { showView("problems"); };
+  $("prob-refresh").onclick = loadProblems;
+  $("prob-reach").onclick = reachOut;
+  $("prob-status").onchange = function () {
+    if (!probCur) return;
+    api("PATCH", "/api/v1/problems/" + probCur, { status: $("prob-status").value }).then(function (r) {
+      if (r.ok) openProblem(probCur);
+    });
+  };
   $("ov-days").onchange = loadOverview;
   $("ch-new").onclick = newChannel;
   $("ch-save").onclick = saveChannel;

@@ -300,6 +300,9 @@ pub struct Conversation {
     pub contact_id: i64,
     pub assignee_id: Option<i64>,
     pub team_id: Option<i64>,
+    /// The Problem this conversation was opened for (proactive outreach), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem_id: Option<i64>,
     #[serde(default)]
     pub labels: Vec<String>,
     /// The contact, denormalised onto the conversation for list/detail views (contract §6). Filled by
@@ -459,4 +462,73 @@ pub struct AuditFilter {
     pub actor_id: Option<i64>,
     /// Max rows to return (store clamps to a sane range; default 200).
     pub limit: Option<i64>,
+}
+
+// ---- proactive outreach: signals → problems → outreach (docs/proactive-outreach.md) ----
+
+/// An incident affecting many contacts, correlated from telemetry Signals — distinct from a
+/// one-customer [`Conversation`]. Agents triage Problems and reach out to the affected contacts.
+#[derive(Debug, Clone, Serialize)]
+pub struct Problem {
+    pub id: i64,
+    pub slug: String,
+    pub title: String,
+    /// `http_error` | `slow_response` | `js_error` | `availability` | `custom`.
+    pub kind: String,
+    /// The affected route/resource the signals share (e.g. `/billing`).
+    pub route: String,
+    /// `watching` | `open` | `mitigating` | `resolved`.
+    pub status: String,
+    /// `info` | `warn` | `critical` (highest severity seen).
+    pub severity: String,
+    /// Distinct attributed contacts known to be affected.
+    pub affected_count: i64,
+    /// Total occurrences reported across signals.
+    pub occurrences: i64,
+    /// The product/channel token the signals came from, if any.
+    pub product: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub first_seen: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub last_seen: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+}
+
+/// Filters for listing Problems (newest activity first).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ProblemFilter {
+    /// Restrict to one status; omit for all non-resolved.
+    pub status: Option<String>,
+    pub kind: Option<String>,
+    pub limit: Option<i64>,
+}
+
+/// A telemetry observation posted to the ingest endpoint. `contact_id` is filled by the server after
+/// verifying the optional signed identity; the store never attributes on its own.
+#[derive(Debug, Clone)]
+pub struct NewSignal {
+    pub kind: String,
+    pub route: String,
+    pub severity: String,
+    /// Occurrences in this report (the caller aggregates; type0 does not count raw events).
+    pub count: i64,
+    pub source: Option<String>,
+    /// Caller-supplied idempotency key; re-posting the same key updates rather than duplicates.
+    pub dedup_key: String,
+    /// Free-form JSON (as text) per kind, e.g. `{"status":404,"p95_ms":2300}`.
+    pub meta: Option<String>,
+    /// Resolved affected contact, if the signal carried a verified identity.
+    pub contact_id: Option<i64>,
+}
+
+/// A contact known to be affected by a Problem, plus the outreach conversation opened to them (if any).
+#[derive(Debug, Clone, Serialize)]
+pub struct AffectedContact {
+    #[serde(flatten)]
+    pub contact: Contact,
+    pub outreach_conversation_id: Option<i64>,
 }
