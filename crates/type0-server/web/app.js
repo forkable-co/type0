@@ -426,9 +426,27 @@
     b.onclick = function () { b.dataset.status ? patch({ status: b.dataset.status }) : patch({ priority: b.dataset.priority }); };
   });
 
+  // Show a dismissable banner when search has silently degraded to keyword-only (embeddings
+  // configured but the provider is down/misconfigured), so operators aren't left guessing.
+  function loadStatus() {
+    return api("GET", "/api/v1/status").then(function (r) {
+      var s = r && r.ok && r.data && r.data.search;
+      var banner = $("search-degraded");
+      if (!s || !s.degraded) { if (banner) banner.remove(); return; }
+      if (!banner) {
+        banner = document.createElement("div");
+        banner.id = "search-degraded";
+        banner.style.cssText = "background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:8px 14px;font-size:13px";
+        var hdr = document.querySelector("header");
+        hdr.parentNode.insertBefore(banner, hdr.nextSibling);
+      }
+      banner.textContent = "⚠ Search degraded: semantic search is configured but unavailable — results are keyword-only." + (s.note ? " (" + s.note + ")" : "");
+    })["catch"](function () {});
+  }
+
   // Load identity + directories, then the queue. Re-run after sign-in.
   function start() {
-    loadMe().then(loadAgents).then(loadTeams).then(loadChannels).then(loadQueue);
+    loadMe().then(loadAgents).then(loadTeams).then(loadChannels).then(loadStatus).then(loadQueue);
   }
   renderWhoami();
   start();
