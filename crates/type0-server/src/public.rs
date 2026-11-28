@@ -31,6 +31,11 @@ pub(crate) fn router() -> Router<AppState> {
         // Public status page — Problems an operator has published, no auth.
         .route("/api/public/v1/status", get(public_list_problems))
         .route("/api/public/v1/status/{slug}", get(public_get_problem))
+        // Browser telemetry → signals (channel-token scoped, identity-verified). No service token.
+        .route(
+            "/api/public/v1/channels/{token}/signals",
+            post(public_ingest_signal),
+        )
         .route(base, post(create_contact))
         .route(
             &format!("{base}/{{source_id}}/conversations"),
@@ -254,6 +259,95 @@ async fn public_get_problem(
         "first_seen": iso(p.first_seen), "last_seen": iso(p.last_seen),
         "updates": updates,
     })))
+}
+
+#[derive(Deserialize)]
+struct PublicSignal {
+    kind: String,
+    route: String,
+    #[serde(default)]
+    severity: Option<String>,
+    #[serde(default)]
+    count: Option<i64>,
+    #[serde(default)]
+    meta: Option<serde_json::Value>,
+    /// Host-vouched identity (same scheme as the widget contact). Required when the channel sets
+    /// `identity_required`; otherwise optional (attributes the signal to that contact when present).
+    #[serde(default)]
+    identifier: Option<String>,
+    #[serde(default)]
+    identifier_hash: Option<String>,
+}
+
+/// `POST /api/public/v1/channels/{token}/signals` — browser-side telemetry (slow page loads, JS
+/// errors, 404s) from the widget SDK. Authed by the public channel token + the same HMAC identity the
+/// widget uses — never the service token. Correlates into a Problem like the authed ingest.
+async fn public_ingest_signal(
+    State(st): State<AppState>,
+    Path(token): Path<String>,
+    Json(b): Json<PublicSignal>,
+) -> ApiResult<impl IntoResponse> {
+    let ch = st
+        .channel_by_token(&token)
+        .ok_or_else(|| ApiError::not_found("channel"))?;
+    let severity = b.severity.clone().unwrap_or_else(|| "warn".into());
+    crate::problems::validate_kind_severity(&b.kind, &severity)?;
+    if b.route.trim().is_empty() {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unprocessable",
+            "route is required",
+        ));
+    }
+
+    // Attribution. identity_required ⇒ a valid identifier+hash is mandatory; otherwise it's optional.
+    let contact_id = match (&b.identifier, &b.identifier_hash) {
+        (Some(idf), Some(hash)) => {
+            if !type0_auth::verify_identifier(&ch.hmac_secret, idf, hash) {
+                return Err(ApiError::unauthorized());
+            }
+            let c = match st.store.get_contact_by_identifier(idf).await {
+                Ok(c) => c,
+                Err(_) => {
+                    st.store
+                        .create_contact(Some(idf.clone()), None, None)
+                        .await?
+                }
+            };
+            Some(c.id)
+        }
+        _ => {
+            if ch.identity_required {
+                return Err(ApiError::unauthorized());
+            }
+            None
+        }
+    };
+
+    // Server-generated dedup key collapses a beacon flood: one signal per contact (or anon) per
+    // (kind, route) per minute.
+    let who = b.identifier.as_deref().unwrap_or("anon");
+    let dedup_key = format!(
+        "pub:{token}:{}:{}:{who}:{}",
+        b.kind,
+        b.route,
+        crate::problems::minute_bucket()
+    );
+    let count = b.count.unwrap_or(1).max(1);
+    let updated = crate::problems::correlate_and_record(
+        &st,
+        &b.kind,
+        &b.route,
+        &severity,
+        count,
+        Some("widget".into()),
+        dedup_key,
+        b.meta.as_ref().map(|m| m.to_string()),
+        Some(token.clone()),
+        contact_id,
+    )
+    .await?;
+    Ok((StatusCode::ACCEPTED, Json(json!({ "id": updated.id }))))
 }
 
 /// Resolve `source_id` to its session and confirm it belongs to this channel.
