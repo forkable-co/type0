@@ -66,7 +66,7 @@
       <select id="f-team" title="Team">
         <option value="">all teams</option>
       </select>
-      <button id="refresh" title="Refresh">↻</button>
+      <button id="refresh" class="icon-btn" title="Refresh" aria-label="Refresh queue">↻</button>
     </div>
     <ul id="list"></ul>
   </section>
@@ -116,7 +116,11 @@
     <ul id="kb-items"></ul>
   </section>
   <section id="kb-editor">
-    <div id="kb-empty" class="muted" style="padding:16px">Select an article, or create a new one.</div>
+    <div id="kb-empty" class="empty-state">
+      <span class="empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h8l4 4v16H6z"/><path d="M14 2v4h4"/><path d="M9 12h6M9 16h6"/></svg></span>
+      <div class="empty-title">No article open</div>
+      <div class="empty-hint">Pick an article from the list to read or edit it — or create a new one.</div>
+    </div>
     <div id="kb-read" hidden>
       <div class="kb-readhead">
         <div class="kb-readmeta">
@@ -151,13 +155,17 @@
 <main id="view-channels" hidden>
   <section id="ch-list">
     <div class="filters">
-      <span class="muted" style="flex:1;padding:6px">Widget channels (products)</span>
+      <span class="list-title">Widget channels (products)</span>
       <button id="ch-new" title="New channel">+ New</button>
     </div>
     <ul id="ch-items"></ul>
   </section>
   <section id="ch-editor">
-    <div id="ch-empty" class="muted" style="padding:16px">Select a channel, or create a new one.</div>
+    <div id="ch-empty" class="empty-state">
+      <span class="empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-4 3v-3H4z"/><path d="M8 10h8M8 13h5"/></svg></span>
+      <div class="empty-title">No channel selected</div>
+      <div class="empty-hint">A channel is one product's widget tap. Select one to edit it, or create a new one.</div>
+    </div>
     <div id="ch-form" hidden>
       <div class="kb-row">
         <input id="ch-token" placeholder="token (immutable; e.g. ch_web)" />
@@ -177,7 +185,7 @@
         <button id="ch-delete" class="danger" hidden>Delete</button>
         <span id="ch-status" class="muted"></span>
       </div>
-      <p class="muted" style="font-size:12px">Embed: <code>&lt;script src="/widget/v1/sdk.js"&gt;&lt;/script&gt;</code> then
+      <p class="embed-hint">Embed: <code>&lt;script src="/widget/v1/sdk.js"&gt;&lt;/script&gt;</code> then
         <code>window.type0.run({ channelToken: "&lt;token&gt;", baseUrl: location.origin })</code></p>
     </div>
   </section>
@@ -186,9 +194,9 @@
   <section id="audit">
     <div class="ov-head">
       <h2>Audit trail</h2>
-      <button id="audit-refresh" title="Refresh">↻</button>
+      <button id="audit-refresh" class="icon-btn" title="Refresh" aria-label="Refresh audit trail">↻</button>
     </div>
-    <p class="muted" style="margin:.2em 0 1em">Every state-changing action (create / update / delete) across articles, channels, conversations, teams and agents — who did it, when, and from where.</p>
+    <p class="view-intro">Every state-changing action (create / update / delete) across articles, channels, conversations, teams and agents — who did it, when, and from where.</p>
     <table class="audit">
       <thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Entity</th><th>Detail</th></tr></thead>
       <tbody id="audit-rows"></tbody>
@@ -198,13 +206,17 @@
 <main id="view-problems" hidden>
   <section id="prob-list">
     <div class="filters">
-      <span class="muted" style="flex:1;padding:6px">Problems (from telemetry)</span>
-      <button id="prob-refresh" title="Refresh">↻</button>
+      <span class="list-title">Problems (from telemetry)</span>
+      <button id="prob-refresh" class="icon-btn" title="Refresh" aria-label="Refresh problems">↻</button>
     </div>
     <ul id="prob-items"></ul>
   </section>
   <section id="prob-detail">
-    <div id="prob-empty" class="muted" style="padding:16px">Select a problem. Problems are correlated from telemetry signals posted to <code>/api/v1/signals</code>.</div>
+    <div id="prob-empty" class="empty-state">
+      <span class="empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2-6 4 12 2-6h6"/></svg></span>
+      <div class="empty-title">No problem selected</div>
+      <div class="empty-hint">Problems are correlated from telemetry signals posted to <code>/api/v1/signals</code>. Select one to see affected contacts and post updates.</div>
+    </div>
     <div id="prob-view" hidden>
       <div class="kb-readhead">
         <div class="kb-readmeta">
@@ -221,13 +233,13 @@
           <button id="prob-reach">Reach out</button>
         </div>
       </div>
-      <p id="prob-reach-status" class="muted" style="margin:.2em 0"></p>
+      <p id="prob-reach-status" class="inline-note"></p>
       <table class="audit">
         <thead><tr><th>Affected contact</th><th>Identifier</th><th>Outreach</th></tr></thead>
         <tbody id="prob-affected"></tbody>
       </table>
-      <div class="kb-row" style="flex-direction:column;gap:6px">
-        <textarea id="prob-update" placeholder="Post a status update (Markdown)… shown on /status when the problem is published" style="min-height:70px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:8px;font:inherit"></textarea>
+      <div class="kb-row col">
+        <textarea id="prob-update" class="update-box" placeholder="Post a status update (Markdown)… shown on /status when the problem is published"></textarea>
         <div class="kb-actions">
           <button id="prob-post-update">Post update</button>
           <label class="kb-pub"><input id="prob-broadcast" type="checkbox" /> broadcast to affected</label>
