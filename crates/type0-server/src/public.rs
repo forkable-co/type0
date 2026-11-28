@@ -70,6 +70,15 @@ async fn public_list_articles(
     Ok(Json(st.store.list_articles(filter).await?))
 }
 
+/// A public article plus its body rendered to safe HTML (`body_html`), so the widget can display it
+/// without a client-side Markdown renderer. The raw `body` (Markdown) is kept for any other consumer.
+#[derive(serde::Serialize)]
+struct PublicArticle {
+    #[serde(flatten)]
+    article: type0_core::Article,
+    body_html: String,
+}
+
 /// Public fetch of one article by slug — a draft or internal article is treated as not found.
 async fn public_get_article(
     State(st): State<AppState>,
@@ -83,7 +92,11 @@ async fn public_get_article(
     if !a.published || a.visibility != "public" {
         return Err(ApiError::not_found("article"));
     }
-    Ok(Json(a))
+    let body_html = crate::markdown::to_html(&a.body);
+    Ok(Json(PublicArticle {
+        article: a,
+        body_html,
+    }))
 }
 
 /// Resolve `source_id` to its session and confirm it belongs to this channel.

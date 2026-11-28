@@ -26,6 +26,7 @@ use type0_store::{Store, StoreError};
 mod auth;
 mod intake;
 mod mailer;
+mod markdown;
 mod public;
 mod routing;
 mod webhook;

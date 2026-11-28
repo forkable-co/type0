@@ -25,6 +25,7 @@ uuid = { workspace = true }
 time = { workspace = true }
 figment = { workspace = true }
 lettre = { workspace = true }
+pulldown-cmark = { workspace = true }
 
 [dev-dependencies]
 tower = "0.5"

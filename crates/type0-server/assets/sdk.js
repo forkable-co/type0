@@ -109,8 +109,15 @@
       headTitle.textContent = a.title;
       results.innerHTML = "";
       search.parentNode.style.display = "none";
-      var body = el("div", "white-space:pre-wrap;line-height:1.5;padding:4px 2px");
-      body.textContent = a.body;
+      var body = el("div", "line-height:1.5;padding:4px 2px");
+      if (a.body_html) {
+        body.innerHTML = a.body_html;        // sanitised server-side (no raw HTML, safe URLs only)
+        var imgs = body.querySelectorAll("img"); // keep rendered diagrams within the widget
+        for (var i = 0; i < imgs.length; i++) { imgs[i].style.maxWidth = "100%"; imgs[i].style.height = "auto"; }
+      } else {
+        body.style.whiteSpace = "pre-wrap";
+        body.textContent = a.body || "";
+      }
       results.appendChild(body);
     })["catch"](function () {});
   }
