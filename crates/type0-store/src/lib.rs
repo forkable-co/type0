@@ -356,7 +356,7 @@ async fn migrate_sqlite(pool: &SqlitePool) -> Result<()> {
             continue;
         }
         let mut tx = conn.begin().await?;
-        sqlx::raw_sql(sql).execute(&mut *tx).await?;
+        sqlx::raw_sql(*sql).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO _type0_migrations (version, applied_at) VALUES (?,?)")
             .bind(version)
             .bind(now())
@@ -383,7 +383,7 @@ async fn migrate_pg(pool: &PgPool) -> Result<()> {
             continue;
         }
         let mut tx = conn.begin().await?;
-        sqlx::raw_sql(sql).execute(&mut *tx).await?;
+        sqlx::raw_sql(*sql).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO _type0_migrations (version, applied_at) VALUES ($1,$2)")
             .bind(version)
             .bind(now())
@@ -416,7 +416,7 @@ fn clamp_limit(limit: Option<i64>) -> i64 {
 }
 
 // --- metrics row helpers (parameterless aggregate queries) ---
-async fn sqlite_counts(pool: &SqlitePool, sql: &str) -> Result<Vec<Count>> {
+async fn sqlite_counts(pool: &SqlitePool, sql: &'static str) -> Result<Vec<Count>> {
     let rows = sqlx::query(sql).fetch_all(pool).await?;
     Ok(rows
         .iter()
@@ -426,7 +426,7 @@ async fn sqlite_counts(pool: &SqlitePool, sql: &str) -> Result<Vec<Count>> {
         })
         .collect())
 }
-async fn sqlite_idcounts(pool: &SqlitePool, sql: &str) -> Result<Vec<IdCount>> {
+async fn sqlite_idcounts(pool: &SqlitePool, sql: &'static str) -> Result<Vec<IdCount>> {
     let rows = sqlx::query(sql).fetch_all(pool).await?;
     Ok(rows
         .iter()
@@ -436,7 +436,7 @@ async fn sqlite_idcounts(pool: &SqlitePool, sql: &str) -> Result<Vec<IdCount>> {
         })
         .collect())
 }
-async fn pg_counts(pool: &PgPool, sql: &str) -> Result<Vec<Count>> {
+async fn pg_counts(pool: &PgPool, sql: &'static str) -> Result<Vec<Count>> {
     let rows = sqlx::query(sql).fetch_all(pool).await?;
     Ok(rows
         .iter()
@@ -446,7 +446,7 @@ async fn pg_counts(pool: &PgPool, sql: &str) -> Result<Vec<Count>> {
         })
         .collect())
 }
-async fn pg_idcounts(pool: &PgPool, sql: &str) -> Result<Vec<IdCount>> {
+async fn pg_idcounts(pool: &PgPool, sql: &'static str) -> Result<Vec<IdCount>> {
     let rows = sqlx::query(sql).fetch_all(pool).await?;
     Ok(rows
         .iter()
@@ -614,10 +614,11 @@ impl Store for SqliteStore {
         contact_id: i64,
         channel: &str,
     ) -> Result<Option<Conversation>> {
-        let row = sqlx::query(&format!(
+        // SQL is built only from a const SELECT + static text (values are bound), so it is injection-safe.
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "{CONV_SELECT} WHERE conv.contact_id = ? AND conv.channel = ? AND conv.status != 'resolved'
              ORDER BY conv.last_activity_at DESC LIMIT 1"
-        ))
+        )))
         .bind(contact_id)
         .bind(channel)
         .fetch_optional(&self.pool)
@@ -645,11 +646,13 @@ impl Store for SqliteStore {
     }
 
     async fn get_conversation(&self, id: i64) -> Result<Conversation> {
-        let row = sqlx::query(&format!("{CONV_SELECT} WHERE conv.id = ?"))
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(StoreError::NotFound)?;
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "{CONV_SELECT} WHERE conv.id = ?"
+        )))
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(StoreError::NotFound)?;
         conv_from_row(&row)
     }
 
@@ -676,7 +679,7 @@ impl Store for SqliteStore {
         }
         sql.push_str(" ORDER BY last_activity_at DESC LIMIT ?");
 
-        let mut q = sqlx::query(&sql);
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
         if let Some(s) = filter.status {
             q = q.bind(s.as_str().to_string());
         }
@@ -837,11 +840,13 @@ impl Store for SqliteStore {
             "response" => "response_breach_notified",
             _ => "resolution_breach_notified",
         };
-        sqlx::query(&format!("UPDATE conversations SET {col} = ? WHERE id = ?"))
-            .bind(now())
-            .bind(conversation_id)
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE conversations SET {col} = ? WHERE id = ?"
+        )))
+        .bind(now())
+        .bind(conversation_id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -1246,7 +1251,7 @@ impl Store for SqliteStore {
         }
         sql.push_str(" ORDER BY updated_at DESC LIMIT ?");
 
-        let mut q = sqlx::query(&sql);
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
         if let Some(c) = &filter.category {
             q = q.bind(c.clone());
         }
@@ -1657,10 +1662,10 @@ impl Store for PgStore {
         contact_id: i64,
         channel: &str,
     ) -> Result<Option<Conversation>> {
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             "{CONV_SELECT} WHERE conv.contact_id = $1 AND conv.channel = $2 AND conv.status != 'resolved'
              ORDER BY conv.last_activity_at DESC LIMIT 1"
-        ))
+        )))
         .bind(contact_id)
         .bind(channel)
         .fetch_optional(&self.pool)
@@ -1687,16 +1692,18 @@ impl Store for PgStore {
     }
 
     async fn get_conversation(&self, id: i64) -> Result<Conversation> {
-        let row = sqlx::query(&format!("{CONV_SELECT} WHERE conv.id = $1"))
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(StoreError::NotFound)?;
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "{CONV_SELECT} WHERE conv.id = $1"
+        )))
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(StoreError::NotFound)?;
         pg_conv_from_row(&row)
     }
 
     async fn list_conversations(&self, filter: ConversationFilter) -> Result<Vec<Conversation>> {
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "{CONV_SELECT}
              WHERE ($1::text IS NULL OR status = $1)
                AND ($2::text IS NULL OR priority = $2)
@@ -1705,7 +1712,7 @@ impl Store for PgStore {
                AND ($5::text IS NULL OR channel = $5)
                AND ($6::bigint IS NULL OR team_id = $6)
              ORDER BY last_activity_at DESC LIMIT $7"
-        ))
+        )))
         .bind(filter.status.map(|s| s.as_str().to_string()))
         .bind(filter.priority.map(|p| p.as_str().to_string()))
         .bind(filter.assignee_id)
@@ -1856,9 +1863,9 @@ impl Store for PgStore {
             "response" => "response_breach_notified",
             _ => "resolution_breach_notified",
         };
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE conversations SET {col} = $1 WHERE id = $2"
-        ))
+        )))
         .bind(now())
         .bind(conversation_id)
         .execute(&self.pool)
