@@ -1170,8 +1170,27 @@ pub async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(ec) = &cfg.embeddings {
         match ec.build() {
             Some(e) => {
-                tracing::info!("semantic search enabled (embeddings: {})", e.name());
-                state.embedder = Some(Arc::new(e));
+                // Probe availability once at boot so an unreachable/misconfigured endpoint routes to
+                // lexical search for the session, instead of failing (and timing out) on every query.
+                let probe = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    e.embed(&["ok".to_string()]),
+                )
+                .await;
+                match probe {
+                    Ok(Ok(_)) => {
+                        tracing::info!("semantic search enabled (embeddings: {})", e.name());
+                        state.embedder = Some(Arc::new(e));
+                    }
+                    Ok(Err(err)) => tracing::warn!(
+                        "embeddings provider '{}' failed its probe ({err}) — semantic search disabled, using lexical (BM25)",
+                        ec.provider
+                    ),
+                    Err(_) => tracing::warn!(
+                        "embeddings provider '{}' timed out on probe — semantic search disabled, using lexical (BM25)",
+                        ec.provider
+                    ),
+                }
             }
             None => tracing::info!(
                 "embeddings provider '{}' not usable — search stays lexical (BM25)",
