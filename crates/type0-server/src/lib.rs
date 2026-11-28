@@ -86,10 +86,58 @@ pub struct AppState {
     /// Per-server cache of article embeddings, rebuilt lazily on search and invalidated when an
     /// article's `updated_at` changes.
     pub embed_cache: Arc<EmbedCache>,
+    /// How search is running (semantic vs lexical) and whether it's degraded — surfaced at `/status`.
+    pub search_status: SearchStatus,
 }
 
 /// Article embeddings kept in memory: `id → (updated_at unix secs, vector)`.
 type EmbedCache = std::sync::RwLock<std::collections::HashMap<i64, (i64, Vec<f32>)>>;
+
+/// The effective search mode, set once at boot. `degraded` means embeddings were configured but the
+/// provider isn't usable (bad config, or a valid key with the service down) — search silently fell
+/// back to lexical, which an operator should know about.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct SearchStatus {
+    /// `true` when semantic (hybrid) search is active; `false` for lexical-only (BM25).
+    pub semantic: bool,
+    /// `true` when an embeddings provider was configured (regardless of whether it works).
+    pub embeddings_configured: bool,
+    /// `true` when configured but not active — the signal that something is wrong.
+    pub degraded: bool,
+    /// Human-readable reason when degraded (e.g. the probe error).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl SearchStatus {
+    /// Lexical-only, by design (no embeddings configured).
+    fn lexical() -> Self {
+        Self {
+            semantic: false,
+            embeddings_configured: false,
+            degraded: false,
+            note: None,
+        }
+    }
+    /// Semantic active.
+    fn semantic() -> Self {
+        Self {
+            semantic: true,
+            embeddings_configured: true,
+            degraded: false,
+            note: None,
+        }
+    }
+    /// Configured but unusable — fell back to lexical.
+    fn degraded(note: impl Into<String>) -> Self {
+        Self {
+            semantic: false,
+            embeddings_configured: true,
+            degraded: true,
+            note: Some(note.into()),
+        }
+    }
+}
 
 /// SLA targets (minutes) for first response and resolution. From `TYPE0_SLA`.
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -119,6 +167,7 @@ impl AppState {
             sla: None,
             embedder: None,
             embed_cache: Arc::new(EmbedCache::default()),
+            search_status: SearchStatus::lexical(),
         }
     }
 
@@ -224,6 +273,7 @@ pub fn router(state: AppState) -> Router {
     // configured; open in local dev).
     let api = Router::new()
         .route("/me", get(auth::me))
+        .route("/status", get(status))
         .route("/metrics", get(metrics))
         .route("/intake/email", axum::routing::post(intake::email))
         .route("/agents", get(auth::list_agents).post(auth::create_agent))
@@ -672,6 +722,12 @@ struct MetricsQuery {
 }
 
 /// Desk reporting — aggregate counts plus windowed throughput/latency (any authenticated caller).
+/// Operational status for the admin UI / monitoring: how search is running and whether it's degraded
+/// (embeddings configured but the provider is unusable or down).
+async fn status(State(st): State<AppState>) -> impl IntoResponse {
+    Json(serde_json::json!({ "search": st.search_status }))
+}
+
 async fn metrics(
     State(st): State<AppState>,
     Query(q): Query<MetricsQuery>,
@@ -1181,21 +1237,40 @@ pub async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
                     Ok(Ok(_)) => {
                         tracing::info!("semantic search enabled (embeddings: {})", e.name());
                         state.embedder = Some(Arc::new(e));
+                        state.search_status = SearchStatus::semantic();
                     }
-                    Ok(Err(err)) => tracing::warn!(
-                        "embeddings provider '{}' failed its probe ({err}) — semantic search disabled, using lexical (BM25)",
-                        ec.provider
-                    ),
-                    Err(_) => tracing::warn!(
-                        "embeddings provider '{}' timed out on probe — semantic search disabled, using lexical (BM25)",
-                        ec.provider
-                    ),
+                    Ok(Err(err)) => {
+                        tracing::warn!(
+                            "embeddings provider '{}' failed its probe ({err}) — semantic search disabled, using lexical (BM25)",
+                            ec.provider
+                        );
+                        state.search_status = SearchStatus::degraded(format!(
+                            "embeddings provider '{}' unavailable: {err}",
+                            ec.provider
+                        ));
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            "embeddings provider '{}' timed out on probe — semantic search disabled, using lexical (BM25)",
+                            ec.provider
+                        );
+                        state.search_status = SearchStatus::degraded(format!(
+                            "embeddings provider '{}' unavailable: probe timed out",
+                            ec.provider
+                        ));
+                    }
                 }
             }
-            None => tracing::info!(
-                "embeddings provider '{}' not usable — search stays lexical (BM25)",
-                ec.provider
-            ),
+            None => {
+                tracing::info!(
+                    "embeddings provider '{}' not usable — search stays lexical (BM25)",
+                    ec.provider
+                );
+                state.search_status = SearchStatus::degraded(format!(
+                    "embeddings provider '{}' is misconfigured (check provider/base_url/key)",
+                    ec.provider
+                ));
+            }
         }
     }
     if let Some(smtp) = &cfg.smtp {
