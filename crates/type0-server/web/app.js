@@ -434,15 +434,15 @@
   // ---- audit trail ----
   function loadAudit() {
     var body = $("audit-rows");
-    body.innerHTML = '<tr><td colspan="5" class="muted" style="padding:10px">loading…</td></tr>';
+    body.innerHTML = '<tr><td colspan="5" class="table-empty">Loading…</td></tr>';
     api("GET", "/api/v1/audit?limit=200").then(function (r) {
       if (!r.ok) {
         var msg = r.status === 403 ? "admin or service token required" : (r.status === 401 ? "sign in" : "error");
-        body.innerHTML = '<tr><td colspan="5" class="muted" style="padding:10px">' + msg + "</td></tr>";
+        body.innerHTML = '<tr><td colspan="5" class="table-empty">' + msg + "</td></tr>";
         return;
       }
       var rows = r.data || [];
-      if (!rows.length) { body.innerHTML = '<tr><td colspan="5" class="muted" style="padding:10px">no audit entries yet</td></tr>'; return; }
+      if (!rows.length) { body.innerHTML = '<tr><td colspan="5" class="table-empty">No audit entries yet.</td></tr>'; return; }
       body.innerHTML = "";
       rows.forEach(function (e) {
         var tr = document.createElement("tr");
@@ -450,7 +450,7 @@
         var entity = esc(e.entity_type) + (e.entity_id ? " #" + esc(e.entity_id) : "");
         tr.innerHTML =
           '<td class="nowrap">' + esc(when) + "</td>" +
-          '<td>' + esc(e.actor_label) + '<div class="muted" style="font-size:11px">' + esc(e.actor_kind) + (e.ip ? " · " + esc(e.ip) : "") + "</div></td>" +
+          '<td>' + esc(e.actor_label) + '<div class="audit-sub">' + esc(e.actor_kind) + (e.ip ? " · " + esc(e.ip) : "") + "</div></td>" +
           '<td><span class="chip ' + (/delete/.test(e.action) ? "urgent" : "open") + '">' + esc(e.action) + "</span></td>" +
           "<td>" + entity + "</td>" +
           '<td class="muted">' + esc(e.summary || "") + "</td>";
@@ -491,15 +491,15 @@
       $("prob-status").value = p.status;
       $("prob-public").checked = !!p.public;
       var up = $("prob-updates");
-      up.innerHTML = updates.length ? ('<h3 style="font-size:13px;color:var(--muted);text-transform:uppercase;margin:1em 0 .3em">Status updates</h3>' + updates.map(function (u) {
-        return '<div style="border-bottom:1px solid var(--line);padding:6px 0"><div class="muted" style="font-size:12px">' + esc(new Date(u.created_at).toLocaleString()) + (u.author ? " · " + esc(u.author) : "") + "</div>" + esc(u.body) + "</div>";
+      up.innerHTML = updates.length ? ('<h3 class="updates-title">Status updates</h3>' + updates.map(function (u) {
+        return '<div class="upd"><div class="upd-meta">' + esc(new Date(u.created_at).toLocaleString()) + (u.author ? " · " + esc(u.author) : "") + '</div><div class="upd-body">' + esc(u.body) + "</div></div>";
       }).join("")) : "";
       var pending = affected.filter(function (a) { return !a.outreach_conversation_id; }).length;
       $("prob-reach").textContent = pending ? ("Reach out to " + pending) : "All reached";
       $("prob-reach").disabled = pending === 0;
       $("prob-reach-status").textContent = "";
       var body = $("prob-affected"); body.innerHTML = "";
-      if (!affected.length) { body.innerHTML = '<tr><td colspan="3" class="muted" style="padding:10px">No attributed contacts yet (signals arrived without a verified identity).</td></tr>'; }
+      if (!affected.length) { body.innerHTML = '<tr><td colspan="3" class="table-empty">No attributed contacts yet (signals arrived without a verified identity).</td></tr>'; }
       affected.forEach(function (a) {
         var tr = document.createElement("tr");
         var reached = a.outreach_conversation_id ? ('<span class="chip open">#' + a.outreach_conversation_id + "</span>") : '<span class="muted">—</span>';
