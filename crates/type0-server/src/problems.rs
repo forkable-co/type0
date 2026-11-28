@@ -101,46 +101,87 @@ pub(crate) async fn ingest_signal(
         None
     };
 
-    // Correlate into an open Problem, or open a new one.
-    let problem = match st.store.find_open_problem(&b.kind, &b.route).await? {
+    let updated = correlate_and_record(
+        &st,
+        &b.kind,
+        &b.route,
+        &severity,
+        count,
+        b.source.clone(),
+        b.dedup_key,
+        b.meta.as_ref().map(|m| m.to_string()),
+        product,
+        contact_id,
+    )
+    .await?;
+    Ok((StatusCode::ACCEPTED, Json(updated)))
+}
+
+/// Validate a signal's kind and severity (422 on a bad value).
+pub(crate) fn validate_kind_severity(kind: &str, severity: &str) -> ApiResult<()> {
+    if !KINDS.contains(&kind) {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unprocessable",
+            "unknown signal kind",
+        ));
+    }
+    if !SEVERITIES.contains(&severity) {
+        return Err(ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unprocessable",
+            "severity must be info | warn | critical",
+        ));
+    }
+    Ok(())
+}
+
+/// Correlate a signal into an open Problem (or open one) and record it. Shared by the authenticated
+/// ingest, the public widget ingest, and the self-health collector.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn correlate_and_record(
+    st: &AppState,
+    kind: &str,
+    route: &str,
+    severity: &str,
+    count: i64,
+    source: Option<String>,
+    dedup_key: String,
+    meta: Option<String>,
+    product: Option<String>,
+    contact_id: Option<i64>,
+) -> ApiResult<type0_core::Problem> {
+    let problem = match st.store.find_open_problem(kind, route).await? {
         Some(p) => p,
         None => {
             let slug = format!(
                 "p-{}-{}",
-                crate::slugify(&format!("{} {}", b.kind, b.route)),
+                crate::slugify(&format!("{kind} {route}")),
                 uuid::Uuid::new_v4().simple()
             );
-            let title = format!("{} on {}", human_kind(&b.kind), b.route);
+            let title = format!("{} on {}", human_kind(kind), route);
             st.store
-                .create_problem(
-                    &slug,
-                    &title,
-                    &b.kind,
-                    &b.route,
-                    &severity,
-                    product.as_deref(),
-                )
+                .create_problem(&slug, &title, kind, route, severity, product.as_deref())
                 .await?
         }
     };
-
     let updated = st
         .store
         .record_signal(
             problem.id,
             NewSignal {
-                kind: b.kind,
-                route: b.route,
-                severity,
+                kind: kind.to_string(),
+                route: route.to_string(),
+                severity: severity.to_string(),
                 count,
-                source: b.source,
-                dedup_key: b.dedup_key,
-                meta: b.meta.as_ref().map(|m| m.to_string()),
+                source,
+                dedup_key,
+                meta,
                 contact_id,
             },
         )
         .await?;
-    Ok((StatusCode::ACCEPTED, Json(updated)))
+    Ok(updated)
 }
 
 /// Raise/update an **internal** Problem from one of type0's own bad responses (self-health collector).
@@ -154,55 +195,36 @@ pub(crate) async fn record_self_health(
     status: u16,
     ms: i64,
 ) {
-    let bucket = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() / 60)
-        .unwrap_or(0);
+    let bucket = minute_bucket();
     let dedup_key = format!("type0:{kind}:{route}:{bucket}");
-    let problem = match st.store.find_open_problem(kind, route).await {
-        Ok(Some(p)) => p,
-        _ => {
-            let slug = format!(
-                "p-self-{}-{}",
-                crate::slugify(&format!("{kind} {route}")),
-                uuid::Uuid::new_v4().simple()
-            );
-            let title = format!("type0: {} on {}", human_kind(kind), route);
-            match st
-                .store
-                .create_problem(&slug, &title, kind, route, severity, Some("type0"))
-                .await
-            {
-                Ok(p) => p,
-                Err(e) => {
-                    tracing::warn!("self-health create_problem failed: {e}");
-                    return;
-                }
-            }
-        }
-    };
     let meta = Some(format!(
         "{{\"status\":{status},\"ms\":{ms},\"source\":\"self-health\"}}"
     ));
-    if let Err(e) = st
-        .store
-        .record_signal(
-            problem.id,
-            NewSignal {
-                kind: kind.into(),
-                route: route.into(),
-                severity: severity.into(),
-                count: 1,
-                source: Some("type0".into()),
-                dedup_key,
-                meta,
-                contact_id: None,
-            },
-        )
-        .await
+    if let Err(e) = correlate_and_record(
+        st,
+        kind,
+        route,
+        severity,
+        1,
+        Some("type0".into()),
+        dedup_key,
+        meta,
+        Some("type0".into()),
+        None,
+    )
+    .await
     {
-        tracing::warn!("self-health record_signal failed: {e}");
+        let _ = e;
+        tracing::warn!("self-health signal failed");
     }
+}
+
+/// The current unix-minute, used to collapse bursts into one signal per key per minute.
+pub(crate) fn minute_bucket() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() / 60)
+        .unwrap_or(0)
 }
 
 fn human_kind(kind: &str) -> &str {

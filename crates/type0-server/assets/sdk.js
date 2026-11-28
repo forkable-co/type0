@@ -4,6 +4,9 @@
 //   window.type0.run({ channelToken: "...", baseUrl: "https://help.example.org" });
 //   window.type0.setUser("user-id", { name, email, identifier_hash });   // identity_hash from host
 //   // options: run({ ..., help: false })  → open straight to chat
+//   // telemetry: run({ ..., telemetry: true | { slowMs: 3000 } })  → report slow loads, JS errors and
+//   //   failed resource loads (404s) to type0 as signals (proactive outreach). Attributed when setUser ran.
+//   window.type0.report("http_error", "/billing", "critical", { status: 404 });  // manual signal
 (function () {
   var S = { base: "", token: "", source: null, streamTok: null, conv: null, seen: {}, es: null, help: true };
 
@@ -212,16 +215,55 @@
     post(churl("/" + S.source + "/conversations/" + S.conv + "/messages"), { content: text })["catch"](function () {});
   }
 
+  // --- telemetry beacon (opt-in: run({ telemetry: true | { slowMs } })) ---
+  // Reports what the browser sees — slow page loads, JS errors, failed resource loads (likely 404s) —
+  // to the channel-scoped public signals endpoint. Attributed to the signed-in user when setUser ran.
+  function signal(kind, route, severity, meta) {
+    if (!S.telemetry || !S.token) return;
+    var body = { kind: kind, route: route || location.pathname, severity: severity || "warn" };
+    if (meta) body.meta = meta;
+    if (S.identifier && S.identifierHash) { body.identifier = S.identifier; body.identifier_hash = S.identifierHash; }
+    post("/api/public/v1/channels/" + encodeURIComponent(S.token) + "/signals", body)["catch"](function () {});
+  }
+  function telemetry(cfg) {
+    S.telemetry = true;
+    var slowMs = (cfg && typeof cfg === "object" && cfg.slowMs) || 3000;
+    window.addEventListener("load", function () {
+      setTimeout(function () {
+        try {
+          var nav = performance.getEntriesByType("navigation")[0];
+          var ms = nav ? Math.round(nav.duration) : 0;
+          if (ms > slowMs) signal("slow_response", location.pathname, "warn", { ms: ms });
+        } catch (e) {}
+      }, 0);
+    });
+    window.addEventListener("error", function (e) {
+      try {
+        if (e && e.target && e.target !== window && (e.target.src || e.target.href)) {
+          signal("http_error", location.pathname, "warn", { resource: String(e.target.src || e.target.href).slice(0, 300) });
+        } else if (e && e.message) {
+          signal("js_error", location.pathname, "warn", { message: String(e.message).slice(0, 200) });
+        }
+      } catch (err) {}
+    }, true); // capture phase so resource-load failures are seen
+  }
+
   window.type0 = {
     run: function (cfg) {
       S.base = (cfg.baseUrl || "").replace(/\/$/, "");
       S.token = cfg.channelToken || "";
       if (cfg.help === false) S.help = false;
+      if (cfg.telemetry) telemetry(cfg.telemetry);
       if (document.body) ui(); else window.addEventListener("DOMContentLoaded", ui);
       window.dispatchEvent(new Event("type0:ready"));
     },
+    // Report a signal manually (e.g. a 404 your app's router caught). kind ∈ http_error |
+    // slow_response | js_error | availability | custom.
+    report: function (kind, route, severity, meta) { signal(kind, route, severity, meta); },
     setUser: function (identifier, attrs) {
       attrs = attrs || {};
+      S.identifier = identifier;
+      S.identifierHash = attrs.identifier_hash;
       post(churl(), {
         identifier: identifier, name: attrs.name, email: attrs.email, identifier_hash: attrs.identifier_hash,
       }).then(function (r) {
