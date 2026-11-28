@@ -169,6 +169,20 @@ Postgres instead of SQLite (multi-tenant / larger installs):
 docker compose --profile postgres up -d --build
 ```
 
+Local semantic / hybrid search (no cloud key) — full-text (BM25) search works out of the box; this
+adds the semantic tier via a bundled Ollama running `qwen3-embedding:0.6b`:
+
+```sh
+docker compose --profile embed up -d --build
+docker compose exec ollama ollama pull qwen3-embedding:0.6b   # once
+# in .env: TYPE0_EMBEDDINGS={"provider":"ollama","model":"qwen3-embedding:0.6b","base_url":"http://ollama:11434/v1"}
+docker compose --profile embed up -d                          # restart type0 to pick up the var
+```
+
+The connector is OpenAI-compatible, so you can point `TYPE0_EMBEDDINGS` at your own vLLM / LM Studio /
+gateway instead. If the embedder is unset or unreachable, search degrades to BM25 and the dashboard
+shows a banner — it never breaks.
+
 **Schema migrations** run automatically on boot: an append-only, versioned migrator (tracked in a
 `_type0_migrations` table) applies any unapplied steps inside a transaction, on both SQLite and
 Postgres — so upgrading the image safely evolves an existing database. Data lives in the `type0-data`
