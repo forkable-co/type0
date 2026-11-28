@@ -64,19 +64,45 @@ fn client_ip(h: &HeaderMap) -> Option<String> {
 
 /// Access log + per-request IP scope. Logs one INFO line per request (method, path, status, latency,
 /// ip) and makes the IP available to [`audit`] via a task-local for the whole downstream future.
-async fn access_log(req: axum::extract::Request, next: middleware::Next) -> Response {
+async fn access_log(
+    State(st): State<AppState>,
+    req: axum::extract::Request,
+    next: middleware::Next,
+) -> Response {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let ip = client_ip(req.headers());
     let started = std::time::Instant::now();
     let res = CLIENT_IP.scope(ip.clone(), next.run(req)).await;
     let ms = started.elapsed().as_millis();
+    let status = res.status().as_u16();
     tracing::info!(
         target: "type0::access",
-        %method, path, status = res.status().as_u16(), ms,
+        %method, path, status, ms,
         ip = ip.as_deref().unwrap_or("-"),
         "request"
     );
+    // Self-health: turn type0's own 5xx / slow responses into internal Problems (off unless
+    // configured). Done off the response path so it never adds latency, and skipped for the
+    // problems/signals endpoints themselves to avoid a feedback loop.
+    if let Some(sh) = &st.self_health {
+        let slow = ms as u64 >= sh.slow_ms;
+        if (status >= 500 || slow)
+            && !path.starts_with("/api/v1/problems")
+            && !path.starts_with("/api/v1/signals")
+        {
+            let (kind, severity) = if status >= 500 {
+                ("http_error", "critical")
+            } else {
+                ("slow_response", "warn")
+            };
+            let st2 = st.clone();
+            let p = path.clone();
+            tokio::spawn(async move {
+                problems::record_self_health(&st2, kind, &p, severity, status, ms as i64).await;
+            });
+        }
+    }
     res
 }
 
@@ -155,6 +181,9 @@ pub struct AppState {
     pub mailer: Option<Arc<mailer::Mailer>>,
     /// SLA targets for breach reporting; `None` disables SLA metrics.
     pub sla: Option<SlaConfig>,
+    /// Self-health collector: when set, type0 raises internal Problems from its own 5xx / slow
+    /// responses (observed in the access-log middleware). `None` disables it. From `TYPE0_SELF_HEALTH`.
+    pub self_health: Option<SelfHealthConfig>,
     /// Text-embedding provider for semantic search; `None` ⇒ lexical (BM25) search only.
     pub embedder: Option<Arc<embeddings::Embedder>>,
     /// Per-server cache of article embeddings, rebuilt lazily on search and invalidated when an
@@ -224,6 +253,20 @@ pub struct SlaConfig {
     pub check_secs: Option<i64>,
 }
 
+/// Self-health collector config. From `TYPE0_SELF_HEALTH` JSON, e.g. `{"slow_ms":2000}`. Presence
+/// enables it: type0 then raises internal Problems from its own 5xx responses and from any response
+/// slower than `slow_ms`.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct SelfHealthConfig {
+    /// A response slower than this (ms) raises/updates a `slow_response` self-health Problem.
+    #[serde(default = "default_slow_ms")]
+    pub slow_ms: u64,
+}
+
+fn default_slow_ms() -> u64 {
+    2000
+}
+
 /// Default agent session lifetime: 7 days.
 pub const DEFAULT_SESSION_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 
@@ -239,6 +282,7 @@ impl AppState {
             session_ttl_secs: DEFAULT_SESSION_TTL_SECS,
             mailer: None,
             sla: None,
+            self_health: None,
             embedder: None,
             embed_cache: Arc::new(EmbedCache::default()),
             search_status: SearchStatus::lexical(),
@@ -1272,6 +1316,9 @@ pub struct Config {
     pub smtp: Option<SmtpConfig>,
     /// Optional SLA targets for breach reporting. From `TYPE0_SLA` JSON.
     pub sla: Option<SlaConfig>,
+    /// Optional self-health collector (type0's own 5xx / slow responses → internal Problems). From
+    /// `TYPE0_SELF_HEALTH` JSON.
+    pub self_health: Option<SelfHealthConfig>,
     /// Optional embedding provider for semantic search. From `TYPE0_EMBEDDINGS` JSON.
     pub embeddings: Option<embeddings::EmbeddingConfig>,
     /// Optional first-admin bootstrap, `"email:password:Name"` (`TYPE0_SEED_AGENT`). Created as an
@@ -1336,6 +1383,8 @@ struct FileConfig {
     #[serde(default)]
     sla: Option<SlaConfig>,
     #[serde(default)]
+    self_health: Option<SelfHealthConfig>,
+    #[serde(default)]
     embeddings: Option<embeddings::EmbeddingConfig>,
 }
 
@@ -1352,6 +1401,7 @@ impl Default for FileConfig {
             webhooks: Vec::new(),
             smtp: None,
             sla: None,
+            self_health: None,
             embeddings: None,
         }
     }
@@ -1417,6 +1467,13 @@ impl Config {
             }),
             Err(_) => file.sla,
         };
+        let self_health = match std::env::var("TYPE0_SELF_HEALTH") {
+            Ok(j) => serde_json::from_str(&j).unwrap_or_else(|e| {
+                tracing::error!("invalid TYPE0_SELF_HEALTH JSON: {e} — keeping file value");
+                file.self_health
+            }),
+            Err(_) => file.self_health,
+        };
         let embeddings = match std::env::var("TYPE0_EMBEDDINGS") {
             Ok(j) => serde_json::from_str(&j).unwrap_or_else(|e| {
                 tracing::error!("invalid TYPE0_EMBEDDINGS JSON: {e} — keeping file value");
@@ -1442,6 +1499,7 @@ impl Config {
                 .unwrap_or(file.session_ttl_secs),
             smtp,
             sla,
+            self_health,
             embeddings,
             seed_agent,
         }
@@ -1463,6 +1521,10 @@ pub async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     state.sla = cfg.sla.clone();
     if let Some(sla) = &cfg.sla {
         spawn_sla_monitor(state.clone(), sla.clone());
+    }
+    state.self_health = cfg.self_health.clone();
+    if state.self_health.is_some() {
+        tracing::info!("self-health collector on — type0's own 5xx/slow responses raise Problems");
     }
     if let Some(ec) = &cfg.embeddings {
         match ec.build() {
@@ -1573,7 +1635,7 @@ pub async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     // Periodically purge expired sessions (hourly).
     auth::spawn_session_cleanup(state.store.clone());
 
-    let app = router(state).layer(middleware::from_fn(access_log));
+    let app = router(state.clone()).layer(middleware::from_fn_with_state(state, access_log));
     let listener = tokio::net::TcpListener::bind(&cfg.bind_addr).await?;
     tracing::info!("type0-server listening on {}", cfg.bind_addr);
     axum::serve(listener, app).await?;
