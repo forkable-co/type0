@@ -14,6 +14,7 @@
     <button id="nav-overview">Overview</button>
     <button id="nav-kb">Help Center</button>
     <button id="nav-channels">Channels</button>
+    <button id="nav-problems">Problems</button>
     <button id="nav-audit">Audit</button>
   </nav>
   <div class="tokenbar">
@@ -183,6 +184,39 @@
       <thead><tr><th>When</th><th>Actor</th><th>Action</th><th>Entity</th><th>Detail</th></tr></thead>
       <tbody id="audit-rows"></tbody>
     </table>
+  </section>
+</main>
+<main id="view-problems" hidden>
+  <section id="prob-list">
+    <div class="filters">
+      <span class="muted" style="flex:1;padding:6px">Problems (from telemetry)</span>
+      <button id="prob-refresh" title="Refresh">↻</button>
+    </div>
+    <ul id="prob-items"></ul>
+  </section>
+  <section id="prob-detail">
+    <div id="prob-empty" class="muted" style="padding:16px">Select a problem. Problems are correlated from telemetry signals posted to <code>/api/v1/signals</code>.</div>
+    <div id="prob-view" hidden>
+      <div class="kb-readhead">
+        <div class="kb-readmeta">
+          <h2 id="prob-title"></h2>
+          <div id="prob-sub" class="muted"></div>
+        </div>
+        <div class="statusbtns">
+          <select id="prob-status" title="Status">
+            <option value="open">open</option>
+            <option value="mitigating">mitigating</option>
+            <option value="resolved">resolved</option>
+          </select>
+          <button id="prob-reach">Reach out</button>
+        </div>
+      </div>
+      <p id="prob-reach-status" class="muted" style="margin:.2em 0"></p>
+      <table class="audit">
+        <thead><tr><th>Affected contact</th><th>Identifier</th><th>Outreach</th></tr></thead>
+        <tbody id="prob-affected"></tbody>
+      </table>
+    </div>
   </section>
 </main>
 <script src="/app/app.js"></script>
