@@ -1,4 +1,4 @@
-<!-- 0-contrib:start source=07153ee571180e16162b3ba5794b7cf4d8149142 -->
+<!-- 0-contrib:start source=6aa6e670373d5bad2db3ce22d0e1256f46302b8c -->
 # Rules for contributors in forkable-co 0-suite repositories
 
 Source: the `standards/` files in [forkable-co/0-contrib](https://github.com/forkable-co/0-contrib); **do not edit this copy** — it is
@@ -160,6 +160,80 @@ These extend the core rules for an AI agent (or any automated contributor) worki
    `pull-requests.md`).
 
 
+# Claims standard
+
+Several contributors — people and AI agents — work the suite in parallel. Claims stop two from building the
+same thing.
+
+1. **Search first.** Before starting an issue, search open/closed issues and PRs and recent `main` commits in
+   the files involved. If it's done or in flight, say so and stop (see `agents.md`).
+2. **Claim before coding.** Comment on the issue that you're taking it before you write code. If no issue
+   exists for non-trivial work, open one and claim it.
+3. **One owner at a time.** Don't start an issue with a live claim by another account. A claim older than a
+   few days with no linked branch or PR is stale and may be taken over — say so in a comment when you do.
+4. **Say when you stop.** If you abandon or pause a claimed issue, comment so it frees up.
+5. **Scope stays put.** A claim is for that issue; don't expand into unrelated changes under the same claim
+   (see `pull-requests.md` rule 1).
+6. **Agents identify themselves.** An automated contributor says it is one in its claim and PR, so humans
+   know who they're coordinating with.
+
+
+# Naming standard
+
+Consistent names make the suite legible and keep the shared tooling (render, CI, pinning) working.
+
+1. **Repos.** Platform repos are `0-<thing>` (`0-contrib`, `0-libs`, `0-common-actions`, `0-app-template`,
+   `0-i18n`). Apps are `<name>0` (`plan0`, `care0`, `type0`).
+2. **Shared crates.** Live in `0-libs` and are named `zero-<area>` (a Rust crate/lib name can't start with a
+   digit), lib name `zero_<area>` — `zero-tenant`, `zero-auth`, `zero-command`. App crates are
+   `<app>-<area>` and never depended on by another app.
+3. **Branches.** `feat/`, `fix/`, `chore/`, `docs/`, `refactor/` + a short kebab description.
+4. **Commits.** Conventional Commits; subject ≤ 72 chars, imperative mood.
+5. **Commands.** Registry ids are `area.verb`, lower-case, dot-separated: `card.create`, `sprint.complete`.
+6. **Routes.** Versioned under `/v1/`; collections plural (`/v1/cards`), nested under their parent where it
+   scopes them (`/v1/spaces/{id}/cards`).
+7. **DB.** Tables and columns are `snake_case`; every tenant table carries `tenant_id`. Migrations are
+   zero-padded and ordered: `NNNN_short_description.sql`.
+8. **Env vars.** `SCREAMING_SNAKE_CASE`, app-prefixed where ambiguous. Secrets never have defaults.
+
+
+# Processes standard
+
+How the shared platform changes, versions and ships.
+
+## Changing the standards
+
+1. A rule changes only by a PR merged in **`0-contrib`**. After it merges, each repo re-renders its
+   `AGENTS.md` (`scripts/render-agents.sh`) and advances `.0-contrib-ref` — its own PR (the `bump-agents`
+   workflow opens these automatically).
+
+## Shared crates (`0-libs`)
+
+2. All `0-libs` crates are pinned at **one `rev`** per app; a `rev` move is its own PR
+   (`pull-requests.md` rule 5). A crate bump that changes behaviour re-runs the consuming app's tests before
+   the bump merges.
+3. A whole-suite dependency alignment (e.g. a database-driver major) lands in `0-libs` first, then in each
+   app as its own PR, lightweight apps before heavy ones.
+
+## CI
+
+4. Workflows call the reusable workflows in **`0-common-actions`**; an app's own `.github/workflows/` only
+   wires them up. A CI change is its own PR (`pull-requests.md` rule 6).
+5. `main` stays green. A required check that can't pass yet is not marked required until it can (mind the
+   plan tier — required checks need GitHub Team on private repos).
+
+## Releases
+
+6. Versioned with semver. A release is cut from green `main`, tagged, and its notes say what changed and any
+   migration steps. Releasing, tagging and deleting tags are irreversible — ask the operator first
+   (`core.md` rule 7).
+
+## New apps
+
+7. Start from **`0-app-template`** so the app is born compliant (standards, CI, pinning). Pull shared
+   plumbing from `0-libs` rather than reinventing auth, tenancy, authz or the command layer.
+
+
 # Time & internationalisation
 
 ## Time
@@ -177,6 +251,45 @@ These extend the core rules for an AI agent (or any automated contributor) worki
 6. A feature PR adds the **English** entry only. Translations are contributed separately and MUST NOT block a
    PR or a release; a missing translation falls back to English.
 7. Adding a language SHOULD be one catalog file, not a code change.
+
+
+# Licensing & provenance standard
+
+The 0 suite is FOSS with no lock-in; licensing is part of that promise.
+
+1. **Licence.** Apps and shared libraries are **MPL-2.0** unless a repo's `## This repository` states
+   otherwise, with `LICENSE` present. A new source file carries no conflicting header.
+2. **Third-party code.** Only dependencies under permissive or weak-copyleft licences compatible with
+   MPL-2.0 (MIT, Apache-2.0, BSD, MPL, ISC). **No GPL/AGPL** in a library or app we distribute. When in
+   doubt, ask before adding the dependency.
+3. **Attribution.** Vendored or adapted third-party code keeps its licence and notice, recorded in `NOTICE`
+   (or `ATTRIBUTION.md`). Don't strip copyright headers.
+4. **Originality.** The suite's apps are **original** work for the NGO sector. Do not copy proprietary code,
+   trademarks, brand assets, icons or copyrighted text into a repo. Interoperating with a format or API is
+   fine; reproducing someone's protected material is not.
+5. **No lock-in, enforced.** Every app exports its data in an open, documented format and is self-hostable
+   with documented steps (core rule 5). A feature that would trap data in a hosted-only service is rejected.
+6. **Secrets are not content.** Credentials, tokens and customer data never enter a repo, a fixture, or a
+   log (see `security.md`).
+
+
+# Accessibility standard
+
+The 0 suite serves health and social-sector NGOs; their staff and the people they serve include disabled
+users and assistive-technology users. Accessibility is a correctness requirement, not a polish item.
+
+1. **WCAG 2.2 AA** is the baseline for every user-facing surface. Text and meaningful UI meet AA contrast in
+   both light and dark themes.
+2. **Keyboard.** Every interaction works from the keyboard alone: visible focus, a logical tab order, no
+   keyboard traps, and `Escape` closes overlays. Don't ship a control reachable only by pointer.
+3. **Semantics.** Use native elements (`button`, `a`, `label`, `input`, headings, lists) before ARIA. When
+   ARIA is needed, give names, roles, values and states; keep them in sync with what's on screen.
+4. **Forms.** Every field has a programmatic label; errors are announced and tied to their field, not colour
+   alone.
+5. **Motion.** Honour `prefers-reduced-motion`; no essential information is conveyed by motion or colour only.
+6. **Images & icons.** Meaningful images have alt text; decorative ones are hidden from assistive tech.
+7. **Check it.** A feature PR that adds UI states how it was checked for keyboard + a screen reader (even
+   briefly). Automated checks catch contrast and roles; they don't replace a keyboard pass.
 
 
 ---
