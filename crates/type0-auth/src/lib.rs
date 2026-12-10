@@ -5,10 +5,6 @@
 //!
 //! Verification is constant-time (via `hmac`'s `verify_slice`).
 
-use argon2::password_hash::{
-    rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString,
-};
-use argon2::Argon2;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
@@ -16,22 +12,15 @@ type HmacSha256 = Hmac<Sha256>;
 
 /// Hash an agent password for storage (Argon2id, random per-password salt). Returns the standard
 /// PHC string (`$argon2id$...`), which carries its own salt + parameters for verification.
-pub fn hash_password(password: &str) -> Result<String, argon2::password_hash::Error> {
-    let salt = SaltString::generate(&mut OsRng);
-    Ok(Argon2::default()
-        .hash_password(password.as_bytes(), &salt)?
-        .to_string())
+/// Delegates to the shared `zero-auth` crate (0-libs) — identical argon2id defaults.
+pub fn hash_password(password: &str) -> Result<String, zero_auth::PasswordError> {
+    zero_auth::hash_password(password)
 }
 
 /// Constant-time verify of a password against a stored PHC hash. A malformed stored hash verifies
-/// as `false` rather than erroring, so a corrupt row can't authenticate.
+/// as `false` rather than erroring, so a corrupt row can't authenticate. (Shared `zero-auth`.)
 pub fn verify_password(password: &str, phc: &str) -> bool {
-    let Ok(parsed) = PasswordHash::new(phc) else {
-        return false;
-    };
-    Argon2::default()
-        .verify_password(password.as_bytes(), &parsed)
-        .is_ok()
+    zero_auth::verify_password(password, phc)
 }
 
 /// Raw HMAC-SHA256 tag.
