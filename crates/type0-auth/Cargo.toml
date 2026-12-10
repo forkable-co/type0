@@ -10,4 +10,5 @@ publish.workspace = true
 hmac = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
-argon2 = { workspace = true }
+# Shared argon2 password hashing (forkable-co/0-libs). HMAC/webhook signing stays here.
+zero-auth = { workspace = true }
