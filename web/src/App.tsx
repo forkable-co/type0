@@ -31,6 +31,9 @@ import {
 } from "./icons";
 import { Overview } from "./overview";
 import { KB } from "./kb";
+import { Channels } from "./channels";
+import { Problems } from "./problems";
+import { Audit } from "./audit";
 
 type NavKey = "queue" | "overview" | "kb" | "channels" | "problems" | "audit";
 const NAV: { key: NavKey; label: string; Icon: () => React.ReactElement }[] = [
@@ -527,13 +530,12 @@ function Desk({ me, onSignOut }: { me: Agent | null; onSignOut: () => void }) {
         <Overview agents={agents} channels={channels} />
       ) : nav === "kb" ? (
         <KB />
+      ) : nav === "channels" ? (
+        <Channels />
+      ) : nav === "problems" ? (
+        <Problems />
       ) : (
-        <section className="placeholder">
-          <div className="placeholder-inner">
-            <h2>{NAV.find((n) => n.key === nav)?.label}</h2>
-            <p>This surface lands in a follow-up slice.</p>
-          </div>
-        </section>
+        <Audit />
       )}
     </div>
   );

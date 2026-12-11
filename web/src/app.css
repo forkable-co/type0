@@ -1,6 +1,146 @@
 /* type0 agent desk — "calm focus" layout. All colour comes from the @0/tokens
  * teal skin (skin.css); this file is structure + spacing only. */
 
+/* ── Channels editor extras ── */
+.list-hint {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  color: var(--faint);
+}
+.mono-sm {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.ed-error {
+  margin: 14px 24px 0;
+  font-size: 12.5px;
+  color: var(--danger);
+  background: var(--danger-weak);
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+}
+.ed-note {
+  margin: 16px 24px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+/* ── Problems ── */
+.prob-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 920px;
+}
+.prob {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+}
+.prob-main {
+  min-width: 0;
+}
+.prob-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.prob-title {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.prob-sub {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.prob-route {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  background: var(--surface-2);
+  padding: 2px 7px;
+  border-radius: 6px;
+}
+.prob-kind {
+  text-transform: capitalize;
+}
+.prob-stats {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  flex: none;
+}
+.prob-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.prob-num {
+  font-size: 19px;
+  font-weight: 680;
+  letter-spacing: -0.02em;
+}
+.prob-lbl {
+  font-size: 11px;
+  color: var(--faint);
+}
+
+/* ── Audit ── */
+.audit {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  overflow: hidden;
+  max-width: 1000px;
+}
+.audit-row {
+  display: grid;
+  grid-template-columns: 92px 180px 150px 1fr 150px;
+  gap: 14px;
+  align-items: center;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 12.5px;
+}
+.audit-row:last-child {
+  border-bottom: 0;
+}
+.audit-row:nth-child(even) {
+  background: var(--surface-2);
+}
+.audit-when {
+  color: var(--faint);
+}
+.audit-action code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--accent-ink);
+}
+.audit-entity {
+  color: var(--muted);
+}
+.audit-summary {
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.audit-actor {
+  text-align: right;
+  color: var(--muted);
+  font-weight: 550;
+}
+.audit-actor--system {
+  color: var(--faint);
+  font-style: italic;
+}
+
 /* ── Full-width surfaces span the two content columns (not the rail) ── */
 .placeholder,
 .ov,
