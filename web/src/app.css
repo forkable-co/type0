@@ -3,9 +3,127 @@
 
 /* ── Full-width surfaces span the two content columns (not the rail) ── */
 .placeholder,
-.ov {
+.ov,
+.kb {
   grid-column: 2 / -1;
   min-width: 0;
+}
+
+/* ── Knowledge (articles) ── */
+.kb {
+  display: grid;
+  grid-template-columns: 340px 1fr;
+  overflow: hidden;
+}
+.kb-search {
+  margin-left: 0;
+  width: 100%;
+  margin-top: 2px;
+}
+.kb-drafts {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.kb-drafts input {
+  accent-color: var(--accent);
+}
+.btn--sm {
+  padding: 5px 10px;
+  font-size: 12px;
+  margin-left: auto;
+}
+.btn--danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--line-strong));
+}
+.btn--danger:hover {
+  background: var(--danger-weak);
+}
+.chip--draft {
+  color: var(--muted);
+  background: var(--surface-3);
+}
+.kb-editor {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--bg);
+}
+.kb-ed-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--line);
+}
+.kb-title-input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 18px;
+  font-weight: 650;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  outline: none;
+}
+.kb-title-input::placeholder {
+  color: var(--faint);
+  font-weight: 500;
+}
+.kb-ed-actions {
+  display: flex;
+  gap: 8px;
+  flex: none;
+}
+.kb-meta {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px 24px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.kb-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.kb-field input {
+  padding: 7px 10px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  outline: none;
+  min-width: 160px;
+}
+.kb-field input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+.kb-body {
+  flex: 1;
+  resize: none;
+  padding: 20px 24px;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--ink);
+  background: var(--bg);
+  border: 0;
+  outline: none;
+  font-family: var(--font-mono);
 }
 
 /* ── Overview (metrics) ── */

@@ -131,6 +131,41 @@ export const metrics = {
   get: (days: number) => api<Metrics>("GET", `/api/v1/metrics?days=${days}`),
 };
 
+export type Article = {
+  id: number;
+  slug: string;
+  title: string;
+  body: string;
+  body_html?: string;
+  category: string | null;
+  published: boolean;
+  visibility: "public" | "internal";
+  created_at?: string;
+  updated_at?: string;
+};
+export type ArticleInput = {
+  title: string;
+  body: string;
+  category?: string | null;
+  slug?: string;
+  published?: boolean;
+  visibility?: "public" | "internal";
+};
+
+export const articles = {
+  list: (opts: { q?: string; includeDrafts?: boolean } = {}) => {
+    const params: string[] = ["limit=200"];
+    if (opts.includeDrafts) params.push("include_drafts=true");
+    if (opts.q) params.push("q=" + encodeURIComponent(opts.q));
+    return api<Article[]>("GET", "/api/v1/articles?" + params.join("&"));
+  },
+  get: (id: number) => api<Article>("GET", `/api/v1/articles/${id}`),
+  create: (body: ArticleInput) => api<Article>("POST", "/api/v1/articles", body),
+  update: (id: number, body: Partial<ArticleInput>) =>
+    api<Article>("PATCH", `/api/v1/articles/${id}`, body),
+  remove: (id: number) => api("DELETE", `/api/v1/articles/${id}`),
+};
+
 /** Server-side filters. Product + assignee are applied client-side (a product
  * spans several channel taps; assignee uses "mine"/"unassigned"). */
 export type ConvQuery = { status?: string; priority?: string };

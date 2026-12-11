@@ -30,6 +30,7 @@ import {
   IconSend,
 } from "./icons";
 import { Overview } from "./overview";
+import { KB } from "./kb";
 
 type NavKey = "queue" | "overview" | "kb" | "channels" | "problems" | "audit";
 const NAV: { key: NavKey; label: string; Icon: () => React.ReactElement }[] = [
@@ -524,6 +525,8 @@ function Desk({ me, onSignOut }: { me: Agent | null; onSignOut: () => void }) {
         </>
       ) : nav === "overview" ? (
         <Overview agents={agents} channels={channels} />
+      ) : nav === "kb" ? (
+        <KB />
       ) : (
         <section className="placeholder">
           <div className="placeholder-inner">
