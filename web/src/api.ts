@@ -9,7 +9,13 @@ export type MessageType = "incoming" | "outgoing" | "activity";
 
 export type Agent = { id: number; email?: string; name: string; role?: string; active?: boolean };
 export type Team = { id: number; name: string };
-export type Channel = { token: string; label: string; product?: string };
+export type Channel = {
+  token: string;
+  label?: string | null;
+  product?: string | null;
+  kind?: string; // "web" | "email"
+  identity_required?: boolean;
+};
 export type Contact = {
   id: number;
   name: string | null;
@@ -164,6 +170,56 @@ export const articles = {
   update: (id: number, body: Partial<ArticleInput>) =>
     api<Article>("PATCH", `/api/v1/articles/${id}`, body),
   remove: (id: number) => api("DELETE", `/api/v1/articles/${id}`),
+};
+
+// ── Channels (admin CRUD) ───────────────────────────────────────────────────
+export type ChannelInput = {
+  token?: string;
+  label?: string;
+  product?: string;
+  kind?: string;
+  identity_required?: boolean;
+  hmac_secret?: string;
+};
+export const channelsAdmin = {
+  create: (b: ChannelInput) => api<Channel>("POST", "/api/v1/channels", b),
+  update: (token: string, b: Partial<ChannelInput>) =>
+    api<Channel>("PATCH", `/api/v1/channels/${encodeURIComponent(token)}`, b),
+  remove: (token: string) => api("DELETE", `/api/v1/channels/${encodeURIComponent(token)}`),
+};
+
+// ── Problems (detected from signals; read-only here) ────────────────────────
+export type Problem = {
+  id: number;
+  slug: string;
+  title: string;
+  kind: string; // http_error | slow_response | js_error | availability | custom
+  route: string;
+  status: string; // watching | open | mitigating | resolved
+  severity: string; // info | warn | critical
+  affected_count: number;
+  occurrences: number;
+  public: boolean;
+  updated_at?: string;
+};
+export const problems = {
+  list: () => api<Problem[]>("GET", "/api/v1/problems"),
+};
+
+// ── Audit log (read-only; admin) ────────────────────────────────────────────
+export type AuditEntry = {
+  id: number;
+  at: string;
+  actor_kind: string; // agent | service | system
+  actor_id?: number | null;
+  actor_label: string;
+  action: string; // dotted verb, e.g. article.delete
+  entity_type: string;
+  entity_id?: string | null;
+  summary?: string | null;
+};
+export const audit = {
+  list: () => api<AuditEntry[]>("GET", "/api/v1/audit?limit=200"),
 };
 
 /** Server-side filters. Product + assignee are applied client-side (a product
