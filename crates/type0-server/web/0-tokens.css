@@ -1,4 +1,4 @@
-/* Vendored from forkable-co/0-ui @ 2c6942e33c7e9283ef47ba1cb5a8c50153d5c61b (@0/tokens v0.2).
+/* Vendored from forkable-co/0-ui @ 8122fa4daa867b1e9e44c8f0520ac9406f9dd79e (@0/tokens v0.3).
    Do not edit here; re-sync from 0-ui on a bump. type0 skins it in styles.css
    / status.html (its teal values override the shared @0/tokens names). */
 
@@ -48,6 +48,8 @@
   --danger: #b4392b;
   --danger-weak: #fbecea;
   --warn: #9a6b12;
+  --success: #15803d;         /* positive/healthy state (pairs with --danger) */
+  --success-weak: #e9f7ef;    /* tinted success background (ok pills, banners) */
 
   /* ── Status & priority — meaning-fixed; re-tune only with care ───────────
      neutral = not started, active = in progress, done = complete.
@@ -97,6 +99,8 @@
     --danger: #e0695b;
     --danger-weak: #2a1a18;
     --warn: #d8a43e;
+    --success: #56d98a;
+    --success-weak: #12271a;
     --status-neutral: #8794a6;
     --status-active: #4f9fe6;
     --status-done: #3fc492;
@@ -129,6 +133,8 @@
   --danger: #e0695b;
   --danger-weak: #2a1a18;
   --warn: #d8a43e;
+  --success: #56d98a;
+  --success-weak: #12271a;
   --status-neutral: #8794a6;
   --status-active: #4f9fe6;
   --status-done: #3fc492;
