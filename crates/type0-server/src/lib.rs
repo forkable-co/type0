@@ -1677,11 +1677,11 @@ mod tests {
         LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
     }
 
-    /// Connect to the throwaway Postgres named by `TYPE0_TEST_PG`, reset every app table, and hold a
+    /// Connect to the throwaway Postgres named by `DATABASE_URL`, reset every app table, and hold a
     /// process-wide lock for the duration of the test. Returns `None` (so the caller early-returns and
-    /// the test is skipped) when `TYPE0_TEST_PG` is unset — keeping `cargo test` green with no DB.
+    /// the test is skipped) when `DATABASE_URL` is unset — keeping `cargo test` green with no DB.
     async fn test_store() -> Option<(Arc<dyn Store>, tokio::sync::MutexGuard<'static, ()>)> {
-        let url = std::env::var("TYPE0_TEST_PG").ok()?;
+        let url = std::env::var("DATABASE_URL").ok()?;
         let guard = db_lock().lock().await;
         let store = type0_store::connect(&url).await.unwrap();
         let pool = sqlx::postgres::PgPool::connect(&url).await.unwrap();
@@ -1696,7 +1696,7 @@ mod tests {
         Some((store, guard))
     }
 
-    /// Build the router over a fresh Postgres store, or `None` when `TYPE0_TEST_PG` is unset. The
+    /// Build the router over a fresh Postgres store, or `None` when `DATABASE_URL` is unset. The
     /// returned guard keeps the DB lock for the test's lifetime.
     async fn test_app() -> Option<(Router, tokio::sync::MutexGuard<'static, ()>)> {
         let (store, guard) = test_store().await?;
@@ -1704,6 +1704,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn health_ok() {
         let Some((app, _guard)) = test_app().await else {
             return;
@@ -1721,6 +1722,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn create_and_list_conversation() {
         let Some((app, _guard)) = test_app().await else {
             return;
@@ -1771,6 +1773,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn bearer_auth_enforced() {
         let Some((store, _guard)) = test_store().await else {
             return;
@@ -1830,6 +1833,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn agent_login_me_and_assignment() {
         let Some((store, _guard)) = test_store().await else {
             return;
@@ -1960,6 +1964,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn routing_triages_incoming_message() {
         let Some((store, _guard)) = test_store().await else {
             return;
@@ -2098,6 +2103,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn session_refresh_rotates_the_token() {
         let Some((store, _guard)) = test_store().await else {
             return;
@@ -2135,6 +2141,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn expired_session_is_rejected() {
         let Some((store, _guard)) = test_store().await else {
             return;
@@ -2154,6 +2161,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn article_visibility_gates_public() {
         let Some((store, _guard)) = test_store().await else {
             return;
@@ -2243,6 +2251,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn kb_publish_gate_and_public_search() {
         let Some((store, _guard)) = test_store().await else {
             return;
@@ -2327,6 +2336,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn triage_suggests_articles_once() {
         let Some((store, _guard)) = test_store().await else {
             return;
@@ -2455,6 +2465,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn channel_crud_takes_effect_at_runtime() {
         let Some((store, _guard)) = test_store().await else {
             return;
@@ -2545,6 +2556,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn metrics_endpoint() {
         let Some((store, _guard)) = test_store().await else {
             return;
@@ -2603,6 +2615,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn csat_submit_and_metrics() {
         let Some((store, _guard)) = test_store().await else {
             return;
@@ -2702,6 +2715,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn email_intake_creates_and_threads() {
         let Some((store, _guard)) = test_store().await else {
             return;

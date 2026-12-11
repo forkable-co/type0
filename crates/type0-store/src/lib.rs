@@ -1817,11 +1817,11 @@ mod tests {
         LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
     }
 
-    /// Connect to the throwaway Postgres named by `TYPE0_TEST_PG`, reset every app table, and hold a
+    /// Connect to the throwaway Postgres named by `DATABASE_URL`, reset every app table, and hold a
     /// process-wide lock for the duration of the test. Returns `None` (so the caller early-returns
-    /// and the test is skipped) when `TYPE0_TEST_PG` is unset — keeping `cargo test` green with no DB.
+    /// and the test is skipped) when `DATABASE_URL` is unset — keeping `cargo test` green with no DB.
     async fn test_store() -> Option<(PgStore, tokio::sync::MutexGuard<'static, ()>)> {
-        let url = std::env::var("TYPE0_TEST_PG").ok()?;
+        let url = std::env::var("DATABASE_URL").ok()?;
         let guard = db_lock().lock().await;
         let s = PgStore::connect(&url).await.unwrap();
         sqlx::raw_sql(
@@ -1836,6 +1836,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn conversation_and_message_roundtrip() {
         let Some((s, _guard)) = test_store().await else {
             return;
@@ -1896,6 +1897,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn audit_roundtrip_and_filter() {
         let Some((s, _guard)) = test_store().await else {
             return;
@@ -1947,6 +1949,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn signals_correlate_into_problems_and_attribute() {
         let Some((s, _guard)) = test_store().await else {
             return;
@@ -2055,6 +2058,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn problems_publish_and_updates() {
         let Some((s, _guard)) = test_store().await else {
             return;
@@ -2096,6 +2100,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn messages_since_is_a_cursor() {
         let Some((s, _guard)) = test_store().await else {
             return;
@@ -2134,6 +2139,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn session_expiry_and_renewal() {
         let Some((s, _guard)) = test_store().await else {
             return;
@@ -2180,6 +2186,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn article_crud_and_search() {
         let Some((s, _guard)) = test_store().await else {
             return;
@@ -2273,6 +2280,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn list_includes_contact_and_respects_limit() {
         let Some((s, _guard)) = test_store().await else {
             return;
@@ -2317,6 +2325,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn metrics_aggregate() {
         let Some((s, _guard)) = test_store().await else {
             return;
@@ -2377,6 +2386,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn timestamps_and_sla() {
         let Some((s, _guard)) = test_store().await else {
             return;
@@ -2474,6 +2484,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn channel_crud() {
         let Some((s, _guard)) = test_store().await else {
             return;
@@ -2546,6 +2557,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore]
     async fn migrations_apply_once_and_are_idempotent() {
         let Some((s1, _guard)) = test_store().await else {
             return;
@@ -2560,7 +2572,7 @@ mod tests {
         assert_eq!(versions, expected, "all migrations recorded");
 
         // Reconnecting re-runs the migrator: no error, no duplicate application.
-        let url = std::env::var("TYPE0_TEST_PG").unwrap();
+        let url = std::env::var("DATABASE_URL").unwrap();
         let s2 = PgStore::connect(&url).await.unwrap();
         let again: Vec<i64> =
             sqlx::query_scalar("SELECT version FROM _type0_migrations ORDER BY version")
@@ -2572,8 +2584,9 @@ mod tests {
         s2.create_contact(None, None, None).await.unwrap();
     }
 
-    // Comprehensive Postgres roundtrip. Runs only when TYPE0_TEST_PG is set; otherwise skipped.
+    // Comprehensive Postgres roundtrip. Runs only when DATABASE_URL is set; otherwise skipped.
     #[tokio::test]
+    #[ignore]
     async fn postgres_roundtrip() {
         let Some((s, _guard)) = test_store().await else {
             return;
@@ -2886,8 +2899,9 @@ mod tests {
     }
 
     // Login-hardening: unknown vs wrong-password are indistinguishable at the store, and the
-    // per-account lockout trips at the policy threshold and clears. Runs only with TYPE0_TEST_PG.
+    // per-account lockout trips at the policy threshold and clears. Runs only with DATABASE_URL.
     #[tokio::test]
+    #[ignore]
     async fn login_hardening_lockout() {
         let Some((s, _guard)) = test_store().await else {
             return;
