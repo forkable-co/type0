@@ -1,0 +1,72 @@
+/* type0's skin: the shared @0/tokens contract, reskinned to type0's teal
+ * identity. Only the brand group + the neutral surfaces are overridden; status,
+ * priority, elevation and radius come from @0/tokens. Light + dark, with a
+ * manual [data-theme] override for the in-app theme switcher. */
+@import "@0/tokens/tokens.css";
+
+:root {
+  /* brand — teal */
+  --accent: #0f766e; /* teal-700: AA on white */
+  --accent-hover: #0d9488; /* teal-600 */
+  --accent-weak: #e6f6f3;
+  --accent-ink: #0f766e;
+  --on-accent: #ffffff;
+  --ring: color-mix(in srgb, var(--accent) 30%, transparent);
+
+  /* neutral surfaces — type0's cool greys */
+  --bg: #f5f8f8;
+  --surface: #ffffff;
+  --surface-2: #eef3f3;
+  --surface-3: #f0f6f5;
+  --ink: #19231f;
+  --muted: #5c686c;
+  --faint: #8a9499;
+  --line: #e1e9ea;
+  --line-strong: #ccd7d8;
+
+  --r: 12px;
+  --r-sm: 7px;
+  color-scheme: light;
+}
+
+/* dark via OS preference (unless a light theme is pinned) */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --accent: #2dd4bf;
+    --accent-hover: #2dd4bf;
+    --accent-weak: #11302c;
+    --accent-ink: #5eead4;
+    --on-accent: #06201d;
+    --ring: color-mix(in srgb, var(--accent) 32%, transparent);
+    --bg: #0d1215;
+    --surface: #141b1f;
+    --surface-2: #1b2429;
+    --surface-3: #1e282d;
+    --ink: #e6edf0;
+    --muted: #99a6ad;
+    --faint: #6b7881;
+    --line: #273036;
+    --line-strong: #39454c;
+    color-scheme: dark;
+  }
+}
+
+/* dark pinned via the theme switcher (wins over a light OS setting) */
+:root[data-theme="dark"] {
+  --accent: #2dd4bf;
+  --accent-hover: #2dd4bf;
+  --accent-weak: #11302c;
+  --accent-ink: #5eead4;
+  --on-accent: #06201d;
+  --ring: color-mix(in srgb, var(--accent) 32%, transparent);
+  --bg: #0d1215;
+  --surface: #141b1f;
+  --surface-2: #1b2429;
+  --surface-3: #1e282d;
+  --ink: #e6edf0;
+  --muted: #99a6ad;
+  --faint: #6b7881;
+  --line: #273036;
+  --line-strong: #39454c;
+  color-scheme: dark;
+}
