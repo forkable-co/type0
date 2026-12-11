@@ -1,3 +1,7 @@
 node_modules/
-dist/
+# Ignore the built output, but keep the dist/ folder itself (via .gitkeep) so
+# rust-embed in type0-server always has a folder to embed — `cargo build` works
+# with no frontend build; `pnpm build` populates it for real serving.
+dist/*
+!dist/.gitkeep
 *.log

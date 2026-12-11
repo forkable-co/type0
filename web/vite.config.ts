@@ -5,6 +5,8 @@ import react from "@vitejs/plugin-react";
 // :4000). The production build (dist/) is served by type0-server itself.
 const target = "http://localhost:4000";
 export default defineConfig({
+  // type0-server serves the built app under /app, so assets are referenced there.
+  base: "/app/",
   plugins: [react()],
   server: {
     proxy: {

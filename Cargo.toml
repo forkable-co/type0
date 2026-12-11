@@ -43,3 +43,6 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 figment = { version = "0.10", features = ["toml"] }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1-rustls-tls", "builder"] }
 pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
+# Embeds the built web/dist SPA into the binary (release) / reads it from disk
+# (debug), so the dashboard ships in the single self-contained server image.
+rust-embed = "8"
