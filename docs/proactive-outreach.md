@@ -131,7 +131,7 @@ problem_contacts: problem_id, contact_id, first_seen, outreach_conversation_id (
 ```
 
 Conversations gain a nullable `problem_id`. Migration adds `signals`, `problems`, `problem_contacts`
-(SQLite + Postgres, append-only migrator — same as everything else).
+(Postgres, append-only migrator — same as everything else).
 
 ## Safety / degradation
 

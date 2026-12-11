@@ -37,7 +37,7 @@ this contract as type0's **provider** spec.
 |---|---|---|
 | `AuthProvider` | HMAC-vouch (host signs the user) | OIDC/JWT, API key, anon-email intake |
 | `TriageProvider` | off | OpenAI-compatible, Anthropic, local Ollama, or delegate-to-host hook |
-| `Store` | SQLite | Postgres (+ RLS) |
+| `Store` | Postgres | Postgres + RLS (multi-tenant) |
 | `Tenancy` | single-tenant | multi-tenant + row-level `tenant_id` |
 | `Theme` | built-in | data-driven brand/logo/colors (white-label) |
 | `Channel` | web widget + API | email / Telegram / … adapters (later) |
@@ -48,14 +48,12 @@ this contract as type0's **provider** spec.
 
 - **HTTP: `axum`** (tokio / tower / hyper). Mature, middleware via tower, first-class SSE *and*
   websockets, shared idioms with care0. The right default; no serious contender for this shape.
-- **Storage: `sqlx`, SQLite + Postgres both first-class.**
-  - **Honest caveat:** "both first-class" is not free. sqlx's compile-time query checking is
-    per-backend, and SQL dialects differ (types, `UPSERT`/`ON CONFLICT`, `RETURNING`, migrations,
-    booleans/time). Keep DB access behind the **`Store` trait** with per-backend implementations, and
-    keep core domain logic (`type0-core`) **I/O-free and backend-agnostic**. Use two migration sets
-    (`migrations/sqlite`, `migrations/postgres`). This is the cost of the Pi-to-platform range — worth
-    it, but budget for it from day one rather than retrofitting.
-  - SQLite = the differentiator for tiny deployments; Postgres = multi-tenant/platform.
+- **Storage: `sqlx` on Postgres — one enforced backend.**
+  - The store is kept behind the **`Store` trait** with core domain logic (`type0-core`) **I/O-free and
+    backend-agnostic**, so a second backend could slot in behind the same contract — but the project now
+    ships **Postgres only** (one migration set, one dialect) to keep a single enforced standard rather
+    than paying the per-backend dialect/migration tax for an unused target.
+  - Queries are runtime (no compile-time `DATABASE_URL` needed); ordered idempotent migrations.
 
 ## 5. Real-time transport — SSE vs websockets
 
@@ -106,18 +104,18 @@ should be abstracted so that swap is localized, not a rewrite.
 Cargo workspace (thin-binary-over-lib, mirroring care0's conventions):
 - `type0-core` — pure domain: tickets, messages, routing-rule evaluation, state machine. **No I/O.**
 - `type0-server` — axum host (thin `main.rs` over `run()`): REST, widget loader, SSE, webhook dispatch.
-- `type0-store` — `Store` trait + SQLite and Postgres impls (sqlx), per-backend migrations.
+- `type0-store` — `Store` trait + Postgres impl (sqlx), ordered idempotent migrations.
 - `type0-auth` — `AuthProvider` adapters.
 - `type0-ai` — `TriageProvider` trait + impls (optional cargo feature).
 - `widget/` — embeddable JS widget + loader (no framework).
 - `web/` — agent dashboard SPA (the product-making UI).
 
-Config: one typed struct (serde + figment) from file + env; sane single-tenant SQLite defaults.
+Config: one typed struct (serde + figment) from file + env; sane single-tenant Postgres defaults.
 
 ## 7. Honest hard parts
 
 - **The agent dashboard SPA** is the real product and the biggest lift — it can't borrow a host's UI.
-- **Dual-backend storage** roughly doubles the DB test surface (§4 caveat).
+- **Storage** is Postgres-only — one backend, one dialect, one migration set (§4).
 - **i18n + accessibility** are day-one commitments (global, multilingual sector), not retrofits.
 - **Open-sourcing is a standing commitment** — governance, security, releases, community.
 - **Scope discipline** — ship seams, defer the long tail.
@@ -127,7 +125,7 @@ Config: one typed struct (serde + figment) from file + env; sane single-tenant S
 1. **Contract spec** — pin the widget + REST + signed-webhook + identity provider surface. Cheapest,
    highest-leverage; care0's adapter already consumes it.
 2. **Headless core service** — tickets/messages/REST/webhooks/widget-loader/HMAC-identity/config,
-   SQLite + Postgres, SSE push. No agent UI yet; a host (care0) can drive it.
+   Postgres, SSE push. No agent UI yet; a host (care0) can drive it.
 3. **Agent dashboard SPA** + KB + rules engine + i18n.
 4. **Channels (email), reporting, polish, public release** — license, docs, demo, Chatwoot importer.
 

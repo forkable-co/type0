@@ -23,6 +23,14 @@ pub fn verify_password(password: &str, phc: &str) -> bool {
     zero_auth::verify_password(password, phc)
 }
 
+/// Login-shaped verify: pass `Some(hash)` for a found user, `None` for an unknown one. The `None`
+/// path still spends argon2 time, closing the timing-enumeration oracle, and returns `false`. Use
+/// this in the login path instead of a bare [`verify_password`] guarded by "user found". (Shared
+/// `zero-auth`.)
+pub fn verify_credential(password: &str, stored: Option<&str>) -> bool {
+    zero_auth::verify_credential(password, stored)
+}
+
 /// Raw HMAC-SHA256 tag.
 fn tag(secret: &[u8], msg: &[u8]) -> [u8; 32] {
     let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts any key length");

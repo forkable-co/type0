@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 use type0_core::Agent;
-use type0_store::Store;
+use type0_store::{Store, StoreError};
 
 /// Current unix time in seconds.
 fn now() -> i64 {
@@ -121,20 +121,47 @@ pub(crate) struct LoginBody {
     password: String,
 }
 
-/// `POST /auth/login` — exchange email + password for a session token. Unknown email and wrong
-/// password return the same 401 (no account enumeration).
+/// `POST /auth/login` — exchange email + password for a session token.
+///
+/// Hardened per the shared login standard: the account (lower-cased email) is checked against the
+/// cross-tenant lockout store first (429 + `Retry-After` while locked); the credential is then
+/// verified in constant time whether or not the account exists (no timing oracle); and an unknown
+/// email and a wrong password return the identical 401 (no account enumeration). Each failure is
+/// recorded; a success clears the counter.
 pub(crate) async fn login(
     State(st): State<AppState>,
     Json(b): Json<LoginBody>,
 ) -> ApiResult<impl IntoResponse> {
-    let (agent, hash) = st
-        .store
-        .agent_auth(&b.email)
-        .await
-        .map_err(|_| ApiError::unauthorized())?;
-    if !type0_auth::verify_password(&b.password, &hash) {
+    let account = b.email.trim().to_lowercase();
+
+    // 1. Reject early if the account is currently locked out. A locked response is deliberately
+    //    distinguishable (429 + Retry-After); that is expected and reveals nothing enumerable.
+    if let Some(retry) = st.store.login_lockout_status(&account).await? {
+        return Err(ApiError::locked(retry.as_secs()));
+    }
+
+    // 2. Look the agent up. A real DB error must surface (not masquerade as a 401).
+    let found = match st.store.agent_auth(&b.email).await {
+        Ok(pair) => Some(pair),
+        Err(StoreError::NotFound) => None,
+        Err(e) => return Err(e.into()),
+    };
+
+    // 3. Constant-time verify regardless of existence: the None path still spends argon2 time.
+    let ok = type0_auth::verify_credential(&b.password, found.as_ref().map(|(_, h)| h.as_str()));
+    if !ok {
+        // Covers both unknown user and wrong password — identical 401, no enumeration.
+        let _ = st.store.record_login_failure(&account).await;
         return Err(ApiError::unauthorized());
     }
+
+    // 4. Success: reset the failure counter (best-effort) and issue a session.
+    if let Err(e) = st.store.clear_login_failures(&account).await {
+        tracing::warn!("clear_login_failures({account}) failed: {e}");
+    }
+    let Some((agent, _hash)) = found else {
+        return Err(ApiError::unauthorized());
+    };
     let token = new_token();
     st.store
         .create_session(&token, agent.id, now() + st.session_ttl_secs)

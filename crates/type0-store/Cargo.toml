@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 type0-core = { workspace = true }
 sqlx = { workspace = true }
+# Shared login-hardening primitives (forkable-co/0-libs): per-account lockout (pg feature).
+zero-auth = { workspace = true }
 async-trait = { workspace = true }
 thiserror = { workspace = true }
 serde_json = { workspace = true }

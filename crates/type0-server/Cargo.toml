@@ -29,3 +29,5 @@ pulldown-cmark = { workspace = true }
 
 [dev-dependencies]
 tower = "0.5"
+# Tests run against a throwaway Postgres (TYPE0_TEST_PG); used only to reset tables between tests.
+sqlx = { workspace = true }

@@ -1,9 +1,9 @@
 //! In-process ranked search over the article corpus.
 //!
-//! A helpdesk knowledge base is small, so instead of a backend-specific full-text engine (SQLite
-//! FTS5 / Postgres `tsvector`, each with its own migrations and availability caveats) we load the
-//! candidate articles and rank them in Rust — one code path, identical on SQLite and Postgres, no
-//! extension. This module does **BM25** lexical scoring; semantic (vector) ranking is fused in later.
+//! A helpdesk knowledge base is small, so instead of a backend-specific full-text engine (Postgres
+//! `tsvector`, with its own migrations and availability caveats) we load the candidate articles and
+//! rank them in Rust — one code path, no extension. This module does **BM25** lexical scoring;
+//! semantic (vector) ranking is fused in later.
 
 use std::collections::HashMap;
 
