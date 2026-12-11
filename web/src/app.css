@@ -1,6 +1,57 @@
 /* type0 agent desk — "calm focus" layout. All colour comes from the @0/tokens
  * teal skin (skin.css); this file is structure + spacing only. */
 
+/* ── States: boot / empty / placeholder / activity ── */
+.boot {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  color: var(--muted);
+  background: var(--bg);
+}
+.empty {
+  padding: 28px 18px;
+  text-align: center;
+  color: var(--faint);
+  font-size: 13px;
+}
+.thread-empty {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  color: var(--faint);
+  font-size: 14px;
+}
+.placeholder {
+  display: grid;
+  place-items: center;
+}
+.placeholder-inner {
+  text-align: center;
+  color: var(--muted);
+}
+.placeholder-inner h2 {
+  font-size: 18px;
+  margin-bottom: 6px;
+}
+.placeholder-inner p {
+  font-size: 13px;
+  color: var(--faint);
+}
+.activity {
+  align-self: center;
+  font-size: 12px;
+  color: var(--faint);
+  padding: 2px 10px;
+}
+.login-error {
+  font-size: 12.5px;
+  color: var(--danger);
+  background: var(--danger-weak);
+  border-radius: var(--r-sm);
+  padding: 8px 10px;
+}
+
 * {
   box-sizing: border-box;
 }
