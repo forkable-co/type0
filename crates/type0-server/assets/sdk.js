@@ -59,13 +59,22 @@
     for (var name in brand) host.style.setProperty(name, brand[name]);
   }
 
-  // Shadow-DOM stylesheet. Tokens on :host (light default + dark via prefers-color-scheme,
-  // or a forced [data-theme]); every component is drawn from the tokens.
+  // Shadow-DOM stylesheet. The :host block is a SCOPED, baked-in projection of
+  // type0's @0/tokens skin, exposed as the --type0-* public theming API — light
+  // default + dark via prefers-color-scheme, or a forced [data-theme]. The widget
+  // runs inside third-party pages, so it cannot read @0/tokens' :root variables;
+  // the skin values are snapshotted here and must be re-synced when type0's skin
+  // changes. Value <-> @0/tokens: accent=--accent, accent-fg=--on-accent,
+  // surface=--surface, surface-2=--surface-2, fg=--ink, muted=--muted, line=--line.
+  // Deliberate widget-chrome deviations (a floating launcher/panel, not an in-app
+  // card): a rounder --type0-radius (16px vs --r 12px) and a punchier overlay
+  // --type0-shadow. Host sites override any of these via run({...}) or by setting
+  // --type0-* on the .type0-widget host element.
   var STYLES =
     ':host{all:initial;' +
-    '--type0-accent:#0d9488;--type0-accent-fg:#ffffff;' +
-    '--type0-surface:#ffffff;--type0-surface-2:#f1f5f5;' +
-    '--type0-fg:#19231f;--type0-muted:#5c686c;--type0-line:#e4ebec;' +
+    '--type0-accent:#0f766e;--type0-accent-fg:#ffffff;' +   // --accent / --on-accent (teal-700: AA on white)
+    '--type0-surface:#ffffff;--type0-surface-2:#eef3f3;' +
+    '--type0-fg:#19231f;--type0-muted:#5c686c;--type0-line:#e1e9ea;' +
     '--type0-radius:16px;--type0-font:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;' +
     '--type0-shadow:0 8px 32px rgba(16,32,30,.18);' +
     'font-family:var(--type0-font);line-height:1.45;}' +
