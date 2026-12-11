@@ -480,10 +480,11 @@ pub fn router(state: AppState) -> Router {
         // Agent SSE stream is kept out of the auth group: EventSource can't set headers, so it
         // authenticates with `?token=` (or a Bearer header) checked in the handler.
         .route("/api/v1/conversations/{id}/stream", get(app_stream))
-        .route("/app", get(serve_app_html))
-        .route("/app/app.js", get(serve_app_js))
-        .route("/app/styles.css", get(serve_app_css))
-        .route("/app/0-tokens.css", get(serve_app_tokens_css))
+        // The React dashboard (web/dist), embedded via rust-embed. `/app` and any
+        // client-side route fall back to index.html; hashed assets serve direct.
+        .route("/app", get(serve_app_index))
+        .route("/app/", get(serve_app_index))
+        .route("/app/{*path}", get(serve_app_path))
         // Public status page (no auth) — reads the public status API.
         .route("/status", get(serve_status_html))
         .nest("/api/v1", api)
@@ -503,28 +504,72 @@ async fn serve_sdk() -> impl IntoResponse {
     )
 }
 
-async fn serve_app_html() -> impl IntoResponse {
-    axum::response::Html(include_str!("../web/index.html"))
+/// The built React dashboard. In release it is embedded in the binary; in debug
+/// rust-embed reads `web/dist` from disk, so `cargo build` never needs a frontend
+/// build (run `pnpm -C web build` to populate it for local serving).
+#[derive(rust_embed::RustEmbed)]
+#[folder = "../../web/dist"]
+struct WebAssets;
+
+fn web_mime(path: &str) -> &'static str {
+    match path.rsplit('.').next() {
+        Some("js") => "application/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("html") => "text/html; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("json") => "application/json",
+        Some("woff2") => "font/woff2",
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        Some("ico") => "image/x-icon",
+        _ => "application/octet-stream",
+    }
 }
-async fn serve_app_js() -> impl IntoResponse {
-    (
-        [(axum::http::header::CONTENT_TYPE, "application/javascript")],
-        include_str!("../web/app.js"),
-    )
+
+/// index.html, uncached so a new build's hashed asset URLs are picked up at once.
+fn serve_index() -> axum::response::Response {
+    match WebAssets::get("index.html") {
+        Some(f) => (
+            [
+                (axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (axum::http::header::CACHE_CONTROL, "no-cache"),
+            ],
+            f.data.into_owned(),
+        )
+            .into_response(),
+        None => (
+            axum::http::StatusCode::NOT_FOUND,
+            "dashboard not built — run `pnpm -C web build`",
+        )
+            .into_response(),
+    }
 }
-async fn serve_app_css() -> impl IntoResponse {
-    (
-        [(axum::http::header::CONTENT_TYPE, "text/css")],
-        include_str!("../web/styles.css"),
-    )
+
+async fn serve_app_index() -> axum::response::Response {
+    serve_index()
 }
-// Shared @0/tokens design-token contract (vendored from forkable-co/0-ui).
-async fn serve_app_tokens_css() -> impl IntoResponse {
-    (
-        [(axum::http::header::CONTENT_TYPE, "text/css")],
-        include_str!("../web/0-tokens.css"),
-    )
+
+/// Serve a hashed asset, or fall back to index.html for client-side routes.
+async fn serve_app_path(
+    axum::extract::Path(path): axum::extract::Path<String>,
+) -> axum::response::Response {
+    match WebAssets::get(&path) {
+        Some(f) => (
+            [
+                (axum::http::header::CONTENT_TYPE, web_mime(&path)),
+                // Vite fingerprints asset filenames, so they are safe to cache forever.
+                (
+                    axum::http::header::CACHE_CONTROL,
+                    "public, max-age=31536000, immutable",
+                ),
+            ],
+            f.data.into_owned(),
+        )
+            .into_response(),
+        None => serve_index(),
+    }
 }
+
 async fn serve_status_html() -> impl IntoResponse {
     axum::response::Html(include_str!("../web/status.html"))
 }

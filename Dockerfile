@@ -1,7 +1,22 @@
 # type0 — build a self-contained server image.
-# Multi-stage: compile in a full Rust image, ship a slim runtime with just the binary
-# (all web/widget assets are embedded in the binary via include_str!, so nothing else is copied).
+# Multi-stage: build the React dashboard, then compile the server (which embeds
+# web/dist + the widget/status assets), and ship a slim runtime with just the
+# single binary — nothing else is copied at runtime.
 
+# Stage 1: build the React dashboard (web/dist). Needs git to fetch the @0/ui +
+# @0/tokens git dependencies.
+FROM node:20-slim AS web
+WORKDIR /web
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git \
+ && rm -rf /var/lib/apt/lists/* \
+ && corepack enable
+COPY web/package.json web/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY web/ ./
+RUN pnpm build
+
+# Stage 2: compile the server. rust-embed bakes /src/web/dist into the binary.
 FROM rust:1-slim AS build
 WORKDIR /src
 # C toolchain for the bundled SQLite (libsqlite3-sys) and ring (rustls).
@@ -9,6 +24,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential pkg-config \
  && rm -rf /var/lib/apt/lists/*
 COPY . .
+COPY --from=web /web/dist ./web/dist
 RUN cargo build --release -p type0-server
 
 FROM debian:bookworm-slim
