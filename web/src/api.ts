@@ -103,6 +103,34 @@ export const refs = {
   channels: () => api<Channel[]>("GET", "/api/v1/channels"),
 };
 
+export type Count = { key: string; count: number };
+export type IdCount = { id: number | null; count: number };
+export type Metrics = {
+  window_days: number;
+  open: number;
+  by_status: Count[];
+  by_priority: Count[];
+  by_channel: Count[];
+  by_team: IdCount[];
+  open_per_agent: IdCount[];
+  created: number;
+  resolved: number;
+  avg_first_response_secs: number | null;
+  avg_resolution_secs: number | null;
+  messages_incoming: number;
+  messages_outgoing: number;
+  messages_activity: number;
+  sla_response_breached?: number;
+  sla_resolution_breached?: number;
+  csat_count: number;
+  csat_avg?: number;
+  csat_satisfied: number;
+};
+
+export const metrics = {
+  get: (days: number) => api<Metrics>("GET", `/api/v1/metrics?days=${days}`),
+};
+
 /** Server-side filters. Product + assignee are applied client-side (a product
  * spans several channel taps; assignee uses "mine"/"unassigned"). */
 export type ConvQuery = { status?: string; priority?: string };
