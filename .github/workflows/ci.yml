@@ -1,0 +1,14 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+jobs:
+  backend:
+    uses: forkable-co/0-common-actions/.github/workflows/rust-ci.yml@main
+    with:
+      db_user: type0
+      db_password: type0
+      db_name: type0
+      database_url: "postgres://type0:type0@localhost:5432/type0"
+      role_setup_sql: ""
+      integration: true
