@@ -51,6 +51,8 @@
   --ring: color-mix(in srgb, var(--accent) 30%, transparent);
   --danger: var(--bad);
   --danger-weak: var(--bad-bg);
+  --success: var(--ok);
+  --success-weak: var(--ok-bg);
   color-scheme: light;
 }
 /* dark values: redefine tokens only (guarded so a manual light choice wins) */
