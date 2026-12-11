@@ -342,6 +342,8 @@ pub(crate) struct ApiError {
     status: StatusCode,
     code: &'static str,
     message: String,
+    /// When set, emitted as a `Retry-After: <secs>` header (e.g. a 429 login lockout).
+    retry_after: Option<u64>,
 }
 
 impl ApiError {
@@ -350,6 +352,7 @@ impl ApiError {
             status,
             code,
             message: message.into(),
+            retry_after: None,
         }
     }
     pub(crate) fn unauthorized() -> Self {
@@ -358,6 +361,16 @@ impl ApiError {
             "unauthorized",
             "authentication failed",
         )
+    }
+    /// 429 for a locked-out login, carrying a `Retry-After` of `retry_after_secs`.
+    pub(crate) fn locked(retry_after_secs: u64) -> Self {
+        let mut e = Self::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_requests",
+            format!("too many login attempts; retry after {retry_after_secs}s"),
+        );
+        e.retry_after = Some(retry_after_secs);
+        e
     }
     pub(crate) fn not_found(what: &'static str) -> Self {
         Self::new(StatusCode::NOT_FOUND, "not_found", what)
@@ -380,7 +393,14 @@ impl IntoResponse for ApiError {
         let body = Json(serde_json::json!({
             "error": { "code": self.code, "message": self.message }
         }));
-        (self.status, body).into_response()
+        let mut res = (self.status, body).into_response();
+        if let Some(secs) = self.retry_after {
+            if let Ok(val) = axum::http::HeaderValue::from_str(&secs.to_string()) {
+                res.headers_mut()
+                    .insert(axum::http::header::RETRY_AFTER, val);
+            }
+        }
+        res
     }
 }
 
@@ -1350,7 +1370,7 @@ fn default_bind_addr() -> String {
     "0.0.0.0:4000".into()
 }
 fn default_database_url() -> String {
-    "sqlite://type0.db".into()
+    "postgres://type0:type0@localhost/type0".into()
 }
 fn default_session_ttl() -> i64 {
     DEFAULT_SESSION_TTL_SECS
@@ -1649,16 +1669,45 @@ mod tests {
     use axum::http::Request;
     use tower::ServiceExt;
 
-    async fn test_app() -> Router {
-        let store = type0_store::SqliteStore::connect("sqlite::memory:")
-            .await
-            .unwrap();
-        router(AppState::new(Arc::new(store)))
+    /// Serialize DB tests within this binary: they share one throwaway Postgres and each truncates
+    /// it on entry, so they must not run concurrently. An async-aware mutex so the guard may be held
+    /// across `.await` (clippy's `await_holding_lock`).
+    fn db_lock() -> &'static tokio::sync::Mutex<()> {
+        static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
+
+    /// Connect to the throwaway Postgres named by `TYPE0_TEST_PG`, reset every app table, and hold a
+    /// process-wide lock for the duration of the test. Returns `None` (so the caller early-returns and
+    /// the test is skipped) when `TYPE0_TEST_PG` is unset — keeping `cargo test` green with no DB.
+    async fn test_store() -> Option<(Arc<dyn Store>, tokio::sync::MutexGuard<'static, ()>)> {
+        let url = std::env::var("TYPE0_TEST_PG").ok()?;
+        let guard = db_lock().lock().await;
+        let store = type0_store::connect(&url).await.unwrap();
+        let pool = sqlx::postgres::PgPool::connect(&url).await.unwrap();
+        sqlx::raw_sql(
+            "TRUNCATE messages, conversations, contacts, contact_channels, agents, sessions, \
+             teams, team_members, articles, channels, audit_log, problems, problem_contacts, \
+             signals, problem_updates, login_attempts RESTART IDENTITY",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        Some((store, guard))
+    }
+
+    /// Build the router over a fresh Postgres store, or `None` when `TYPE0_TEST_PG` is unset. The
+    /// returned guard keeps the DB lock for the test's lifetime.
+    async fn test_app() -> Option<(Router, tokio::sync::MutexGuard<'static, ()>)> {
+        let (store, guard) = test_store().await?;
+        Some((router(AppState::new(store)), guard))
     }
 
     #[tokio::test]
     async fn health_ok() {
-        let app = test_app().await;
+        let Some((app, _guard)) = test_app().await else {
+            return;
+        };
         let res = app
             .oneshot(
                 Request::builder()
@@ -1673,7 +1722,9 @@ mod tests {
 
     #[tokio::test]
     async fn create_and_list_conversation() {
-        let app = test_app().await;
+        let Some((app, _guard)) = test_app().await else {
+            return;
+        };
         // contact
         let res = app
             .clone()
@@ -1721,10 +1772,10 @@ mod tests {
 
     #[tokio::test]
     async fn bearer_auth_enforced() {
-        let store = type0_store::SqliteStore::connect("sqlite::memory:")
-            .await
-            .unwrap();
-        let mut state = AppState::new(Arc::new(store));
+        let Some((store, _guard)) = test_store().await else {
+            return;
+        };
+        let mut state = AppState::new(store);
         state.api_token = Some("secret-token".into());
         let app = router(state);
 
@@ -1780,16 +1831,16 @@ mod tests {
 
     #[tokio::test]
     async fn agent_login_me_and_assignment() {
-        let store = type0_store::SqliteStore::connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let Some((store, _guard)) = test_store().await else {
+            return;
+        };
         // Seed an admin agent directly in the store.
         let hash = type0_auth::hash_password("pw").unwrap();
         let agent = store
             .create_agent("ann@desk.test", "Ann", &hash, "admin")
             .await
             .unwrap();
-        let mut state = AppState::new(Arc::new(store));
+        let mut state = AppState::new(store);
         state.api_token = Some("svc".into());
         let app = router(state);
 
@@ -1910,9 +1961,9 @@ mod tests {
 
     #[tokio::test]
     async fn routing_triages_incoming_message() {
-        let store = type0_store::SqliteStore::connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let Some((store, _guard)) = test_store().await else {
+            return;
+        };
         // A team with one active member.
         let hash = type0_auth::hash_password("pw").unwrap();
         let ann = store
@@ -1922,7 +1973,7 @@ mod tests {
         let billing = store.create_team("billing").await.unwrap();
         store.add_team_member(billing.id, ann.id).await.unwrap();
 
-        let mut state = AppState::new(Arc::new(store));
+        let mut state = AppState::new(store);
         state.set_channels(vec![Channel {
             token: "ch_care0".into(),
             hmac_secret: String::new(),
@@ -2048,15 +2099,15 @@ mod tests {
 
     #[tokio::test]
     async fn session_refresh_rotates_the_token() {
-        let store = type0_store::SqliteStore::connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let Some((store, _guard)) = test_store().await else {
+            return;
+        };
         let hash = type0_auth::hash_password("pw").unwrap();
         store
             .create_agent("ann@desk.test", "Ann", &hash, "agent")
             .await
             .unwrap();
-        let mut state = AppState::new(Arc::new(store));
+        let mut state = AppState::new(store);
         state.api_token = Some("svc".into());
         let app = router(state);
 
@@ -2085,15 +2136,15 @@ mod tests {
 
     #[tokio::test]
     async fn expired_session_is_rejected() {
-        let store = type0_store::SqliteStore::connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let Some((store, _guard)) = test_store().await else {
+            return;
+        };
         let hash = type0_auth::hash_password("pw").unwrap();
         store
             .create_agent("ann@desk.test", "Ann", &hash, "agent")
             .await
             .unwrap();
-        let mut state = AppState::new(Arc::new(store));
+        let mut state = AppState::new(store);
         state.api_token = Some("svc".into());
         state.session_ttl_secs = -1; // sessions are born already expired
         let app = router(state);
@@ -2104,10 +2155,10 @@ mod tests {
 
     #[tokio::test]
     async fn article_visibility_gates_public() {
-        let store = type0_store::SqliteStore::connect("sqlite::memory:")
-            .await
-            .unwrap();
-        let mut state = AppState::new(Arc::new(store));
+        let Some((store, _guard)) = test_store().await else {
+            return;
+        };
+        let mut state = AppState::new(store);
         state.api_token = Some("svc".into());
         let app = router(state);
 
@@ -2193,10 +2244,10 @@ mod tests {
 
     #[tokio::test]
     async fn kb_publish_gate_and_public_search() {
-        let store = type0_store::SqliteStore::connect("sqlite::memory:")
-            .await
-            .unwrap();
-        let mut state = AppState::new(Arc::new(store));
+        let Some((store, _guard)) = test_store().await else {
+            return;
+        };
+        let mut state = AppState::new(store);
         state.api_token = Some("svc".into());
         let app = router(state);
 
@@ -2277,9 +2328,9 @@ mod tests {
 
     #[tokio::test]
     async fn triage_suggests_articles_once() {
-        let store = type0_store::SqliteStore::connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let Some((store, _guard)) = test_store().await else {
+            return;
+        };
         store
             .create_article(
                 "reset-password",
@@ -2300,7 +2351,7 @@ mod tests {
         let team = store.create_team("t1").await.unwrap();
         store.add_team_member(team.id, agent.id).await.unwrap();
 
-        let mut state = AppState::new(Arc::new(store));
+        let mut state = AppState::new(store);
         state.set_channels(vec![Channel {
             token: "ch".into(),
             hmac_secret: String::new(),
@@ -2405,10 +2456,10 @@ mod tests {
 
     #[tokio::test]
     async fn channel_crud_takes_effect_at_runtime() {
-        let store = type0_store::SqliteStore::connect("sqlite::memory:")
-            .await
-            .unwrap();
-        let mut state = AppState::new(Arc::new(store));
+        let Some((store, _guard)) = test_store().await else {
+            return;
+        };
+        let mut state = AppState::new(store);
         state.api_token = Some("svc".into());
         let app = router(state);
 
@@ -2495,9 +2546,9 @@ mod tests {
 
     #[tokio::test]
     async fn metrics_endpoint() {
-        let store = type0_store::SqliteStore::connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let Some((store, _guard)) = test_store().await else {
+            return;
+        };
         store.create_contact(None, None, None).await.unwrap();
         store
             .create_conversation(NewConversation {
@@ -2507,7 +2558,7 @@ mod tests {
             })
             .await
             .unwrap();
-        let mut state = AppState::new(Arc::new(store));
+        let mut state = AppState::new(store);
         state.api_token = Some("svc".into());
         state.sla = Some(SlaConfig {
             response_mins: 60,
@@ -2553,10 +2604,10 @@ mod tests {
 
     #[tokio::test]
     async fn csat_submit_and_metrics() {
-        let store = type0_store::SqliteStore::connect("sqlite::memory:")
-            .await
-            .unwrap();
-        let mut state = AppState::new(Arc::new(store));
+        let Some((store, _guard)) = test_store().await else {
+            return;
+        };
+        let mut state = AppState::new(store);
         state.api_token = Some("svc".into());
         state.set_channels(vec![Channel {
             token: "ch".into(),
@@ -2652,10 +2703,10 @@ mod tests {
 
     #[tokio::test]
     async fn email_intake_creates_and_threads() {
-        let store = type0_store::SqliteStore::connect("sqlite::memory:")
-            .await
-            .unwrap();
-        let mut state = AppState::new(Arc::new(store));
+        let Some((store, _guard)) = test_store().await else {
+            return;
+        };
+        let mut state = AppState::new(store);
         state.api_token = Some("svc".into());
         state.set_channels(vec![Channel {
             token: "ch_email".into(),
@@ -2759,7 +2810,7 @@ mod tests {
     fn config_loads_from_file_with_env_override() {
         let toml = r#"
 bind_addr = "127.0.0.1:9999"
-database_url = "sqlite://file.db"
+database_url = "postgres://type0:type0@file-host/type0"
 session_ttl_secs = 123
 seed_agent = "admin@file:pw:File Admin"
 
@@ -2773,15 +2824,21 @@ suggest_articles = true
 "#;
         let path = std::env::temp_dir().join(format!("type0-cfg-{}.toml", std::process::id()));
         std::fs::write(&path, toml).unwrap();
-        // Clean slate for the vars this test touches.
-        for k in ["TYPE0_BIND_ADDR", "TYPE0_CHANNELS", "TYPE0_ROUTING"] {
+        // Clean slate for the vars this test touches (incl. TYPE0_DATABASE_URL, which the test
+        // harness exports — otherwise it would override the file value asserted below).
+        for k in [
+            "TYPE0_BIND_ADDR",
+            "TYPE0_CHANNELS",
+            "TYPE0_ROUTING",
+            "TYPE0_DATABASE_URL",
+        ] {
             std::env::remove_var(k);
         }
         std::env::set_var("TYPE0_CONFIG", &path);
 
         let c = Config::load();
         assert_eq!(c.bind_addr, "127.0.0.1:9999");
-        assert_eq!(c.database_url, "sqlite://file.db");
+        assert_eq!(c.database_url, "postgres://type0:type0@file-host/type0");
         assert_eq!(c.session_ttl_secs, 123);
         assert_eq!(c.channels.len(), 1);
         assert_eq!(c.channels[0].token, "ch_file");

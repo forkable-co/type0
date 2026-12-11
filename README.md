@@ -2,7 +2,7 @@
 
 A lean, sovereign, self-hostable **helpdesk / support tool for the social sector**.
 
-> **Status: private, working.** Core product is built and runs on SQLite and Postgres: help-center
+> **Status: private, working.** Core product is built and runs on Postgres: help-center
 > deflection, embeddable help-first widget, multi-product unified agent queue, rule-based routing
 > (P1 detection, least-loaded auto-assign), per-agent auth with hardened sessions, teams, and a
 > Docker/compose deploy. No license yet — all rights reserved until the non-profit / fork model is
@@ -28,15 +28,14 @@ one database** — Raspberry-Pi-deployable, offline-first, no lock-in.
 ## Stack (decided)
 
 - **HTTP:** `axum` (tokio / tower / hyper).
-- **Storage:** `sqlx` with **SQLite *and* Postgres as first-class targets** — SQLite for a charity on a
-  $5 VPS, Postgres for a multi-tenant platform.
+- **Storage:** `sqlx` on **Postgres** — one enforced backend behind the `Store` trait.
 - **AI triage:** optional, bring-your-own provider (OpenAI-compatible / Anthropic / local / off).
 - **Real-time:** transport TBD (SSE vs websockets — see `docs/design.md`).
 
 ## Run (dev)
 
 ```sh
-cargo run -p type0-server      # serves on :4000, SQLite file type0.db
+cargo run -p type0-server      # serves on :4000; set TYPE0_DATABASE_URL to a postgres:// URL
 ```
 
 Agent dashboard: open `http://localhost:4000/app` (queue → conversation → reply, live over SSE).

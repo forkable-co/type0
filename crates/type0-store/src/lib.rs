@@ -1,24 +1,24 @@
 //! Persistence behind a backend-agnostic [`Store`] trait (docs/design.md §4).
 //!
-//! This crate ships the **SQLite** implementation; a Postgres impl slots in behind the same trait.
-//! Core domain logic never sees SQL. Queries are runtime (no compile-time `DATABASE_URL` needed).
+//! This crate ships the **Postgres** implementation. Core domain logic never sees SQL. Queries are
+//! runtime (no compile-time `DATABASE_URL` needed).
 
 use async_trait::async_trait;
 use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use sqlx::{Acquire, Row};
-use std::str::FromStr;
 use std::sync::Arc;
 use time::OffsetDateTime;
 use type0_core::*;
 
-/// Connect and pick the backend from the URL scheme (`postgres://` ⇒ Postgres, else SQLite). Both are
-/// first-class; the wire contract is identical. Returns a trait object so the server is backend-blind.
+/// Connect to Postgres and return a trait object so the server is backend-blind. Only `postgres://`
+/// / `postgresql://` URLs are supported; any other scheme is rejected.
 pub async fn connect(url: &str) -> Result<Arc<dyn Store>> {
     if url.starts_with("postgres://") || url.starts_with("postgresql://") {
         Ok(Arc::new(PgStore::connect(url).await?))
     } else {
-        Ok(Arc::new(SqliteStore::connect(url).await?))
+        Err(StoreError::Data(
+            "only postgres:// URLs are supported".into(),
+        ))
     }
 }
 
@@ -100,6 +100,15 @@ pub trait Store: Send + Sync + 'static {
     /// Delete all sessions whose `expires_at` is at or before `now` (periodic cleanup). Returns the
     /// number removed.
     async fn delete_expired_sessions(&self, now: i64) -> Result<u64>;
+
+    // ---- login lockout (shared `zero-auth` primitives; cross-tenant, keyed by presented account) ----
+    /// If `account` is currently locked out, the remaining lock time (suitable for a `Retry-After`
+    /// header); `None` when it may attempt a login. Call this first in the login path.
+    async fn login_lockout_status(&self, account: &str) -> Result<Option<std::time::Duration>>;
+    /// Record a failed login for `account`, locking it once the default policy threshold is reached.
+    async fn record_login_failure(&self, account: &str) -> Result<()>;
+    /// Clear recorded failures for `account` (called on a successful login).
+    async fn clear_login_failures(&self, account: &str) -> Result<()>;
 
     /// Aggregate desk metrics; `since` (unix secs) bounds the windowed counts/averages.
     async fn metrics(&self, since: i64) -> Result<Metrics>;
@@ -220,209 +229,8 @@ pub trait Store: Send + Sync + 'static {
     async fn get_contact_channel(&self, source_id: &str) -> Result<ContactChannel>;
 }
 
-const SCHEMA: &str = r#"
-CREATE TABLE IF NOT EXISTS contacts (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  identifier TEXT, name TEXT, email TEXT,
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS conversations (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  channel TEXT NOT NULL,
-  status TEXT NOT NULL,
-  priority TEXT NOT NULL,
-  contact_id INTEGER NOT NULL,
-  assignee_id INTEGER,
-  team_id INTEGER,
-  labels TEXT NOT NULL DEFAULT '[]',
-  created_at INTEGER NOT NULL,
-  last_activity_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS messages (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  conversation_id INTEGER NOT NULL,
-  type TEXT NOT NULL,
-  content TEXT NOT NULL,
-  private INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS contact_channels (
-  source_id TEXT PRIMARY KEY,
-  stream_token TEXT NOT NULL,
-  contact_id INTEGER NOT NULL,
-  channel_token TEXT NOT NULL,
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS agents (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  email TEXT NOT NULL UNIQUE,
-  name TEXT NOT NULL,
-  password_hash TEXT NOT NULL,
-  role TEXT NOT NULL DEFAULT 'agent',
-  active INTEGER NOT NULL DEFAULT 1,
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS sessions (
-  token TEXT PRIMARY KEY,
-  agent_id INTEGER NOT NULL,
-  created_at INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS teams (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name TEXT NOT NULL UNIQUE,
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS team_members (
-  team_id INTEGER NOT NULL,
-  agent_id INTEGER NOT NULL,
-  PRIMARY KEY (team_id, agent_id)
-);
-CREATE TABLE IF NOT EXISTS articles (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  slug TEXT NOT NULL UNIQUE,
-  title TEXT NOT NULL,
-  body TEXT NOT NULL,
-  category TEXT,
-  published INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-"#;
-
-#[derive(Clone)]
-pub struct SqliteStore {
-    pool: SqlitePool,
-}
-
-impl SqliteStore {
-    /// Connect (creating the file if missing) and ensure the schema. `url` is e.g.
-    /// `sqlite://type0.db` or `sqlite::memory:`.
-    pub async fn connect(url: &str) -> Result<Self> {
-        let opts = SqliteConnectOptions::from_str(url)
-            .map_err(StoreError::Db)?
-            .create_if_missing(true);
-        let pool = SqlitePoolOptions::new()
-            .max_connections(5)
-            .connect_with(opts)
-            .await?;
-        migrate_sqlite(&pool).await?;
-        Ok(Self { pool })
-    }
-}
-
-/// Ordered SQLite migrations. **Append only; never edit an applied one.** Migration 1 is the full
-/// baseline (idempotent `IF NOT EXISTS`), so existing databases adopt it cleanly; later schema
-/// changes land as new numbered entries (e.g. `(2, "ALTER TABLE …")`).
-const SQLITE_MIGRATIONS: &[(i64, &str)] = &[
-    (1, SCHEMA),
-    (
-        2,
-        r#"CREATE TABLE IF NOT EXISTS channels (
-             token TEXT PRIMARY KEY,
-             hmac_secret TEXT NOT NULL DEFAULT '',
-             identity_required INTEGER NOT NULL DEFAULT 0,
-             label TEXT, product TEXT,
-             created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
-           );"#,
-    ),
-    (
-        3,
-        "ALTER TABLE channels ADD COLUMN kind TEXT NOT NULL DEFAULT 'web';",
-    ),
-    (
-        4,
-        "ALTER TABLE conversations ADD COLUMN first_response_at INTEGER;
-         ALTER TABLE conversations ADD COLUMN resolved_at INTEGER;",
-    ),
-    (
-        5,
-        "ALTER TABLE conversations ADD COLUMN response_breach_notified INTEGER;
-         ALTER TABLE conversations ADD COLUMN resolution_breach_notified INTEGER;",
-    ),
-    (
-        6,
-        "ALTER TABLE conversations ADD COLUMN csat_score INTEGER;
-         ALTER TABLE conversations ADD COLUMN csat_comment TEXT;
-         ALTER TABLE conversations ADD COLUMN csat_at INTEGER;",
-    ),
-    (
-        7,
-        "ALTER TABLE articles ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public';",
-    ),
-    (
-        8,
-        r#"CREATE TABLE IF NOT EXISTS audit_log (
-             id INTEGER PRIMARY KEY AUTOINCREMENT,
-             at INTEGER NOT NULL,
-             actor_kind TEXT NOT NULL,
-             actor_id INTEGER,
-             actor_label TEXT NOT NULL,
-             action TEXT NOT NULL,
-             entity_type TEXT NOT NULL,
-             entity_id TEXT,
-             summary TEXT,
-             ip TEXT
-           );
-           CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(at DESC);
-           CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_log(entity_type, entity_id);"#,
-    ),
-    (
-        9,
-        r#"CREATE TABLE IF NOT EXISTS problems (
-             id INTEGER PRIMARY KEY AUTOINCREMENT,
-             slug TEXT NOT NULL UNIQUE,
-             title TEXT NOT NULL,
-             kind TEXT NOT NULL,
-             route TEXT NOT NULL,
-             status TEXT NOT NULL DEFAULT 'open',
-             severity TEXT NOT NULL DEFAULT 'warn',
-             affected_count INTEGER NOT NULL DEFAULT 0,
-             occurrences INTEGER NOT NULL DEFAULT 0,
-             product TEXT,
-             first_seen INTEGER NOT NULL,
-             last_seen INTEGER NOT NULL,
-             created_at INTEGER NOT NULL,
-             updated_at INTEGER NOT NULL
-           );
-           CREATE INDEX IF NOT EXISTS idx_problems_group ON problems(kind, route, status);
-           CREATE TABLE IF NOT EXISTS problem_contacts (
-             problem_id INTEGER NOT NULL,
-             contact_id INTEGER NOT NULL,
-             first_seen INTEGER NOT NULL,
-             outreach_conversation_id INTEGER,
-             PRIMARY KEY (problem_id, contact_id)
-           );
-           CREATE TABLE IF NOT EXISTS signals (
-             id INTEGER PRIMARY KEY AUTOINCREMENT,
-             problem_id INTEGER NOT NULL,
-             kind TEXT NOT NULL,
-             route TEXT NOT NULL,
-             severity TEXT NOT NULL,
-             count INTEGER NOT NULL DEFAULT 1,
-             source TEXT,
-             contact_id INTEGER,
-             dedup_key TEXT NOT NULL UNIQUE,
-             meta TEXT,
-             created_at INTEGER NOT NULL
-           );
-           ALTER TABLE conversations ADD COLUMN problem_id INTEGER;"#,
-    ),
-    (
-        10,
-        r#"ALTER TABLE problems ADD COLUMN public INTEGER NOT NULL DEFAULT 0;
-           CREATE TABLE IF NOT EXISTS problem_updates (
-             id INTEGER PRIMARY KEY AUTOINCREMENT,
-             problem_id INTEGER NOT NULL,
-             body TEXT NOT NULL,
-             author TEXT,
-             created_at INTEGER NOT NULL
-           );
-           CREATE INDEX IF NOT EXISTS idx_problem_updates ON problem_updates(problem_id, id);"#,
-    ),
-];
-
-/// Ordered Postgres migrations (see [`SQLITE_MIGRATIONS`]).
+/// Ordered Postgres migrations. **Append only; never edit an applied one.** Migration 1 is the full
+/// baseline (idempotent `IF NOT EXISTS`); later schema changes land as new numbered entries.
 const PG_MIGRATIONS: &[(i64, &str)] = &[
     (1, SCHEMA_PG),
     (
@@ -527,38 +335,14 @@ const PG_MIGRATIONS: &[(i64, &str)] = &[
            );
            CREATE INDEX IF NOT EXISTS idx_problem_updates ON problem_updates(problem_id, id);"#,
     ),
+    // Cross-tenant login-attempt lockout table, owned by the shared `zero-auth` crate. Reference the
+    // const so the DDL stays in lockstep with the lockout queries (never copy it here).
+    (11, zero_auth::lockout::MIGRATION_SQL),
 ];
 
-async fn migrate_sqlite(pool: &SqlitePool) -> Result<()> {
-    // Run every migration on ONE connection: a schema-changing migration (e.g. ALTER TABLE) must not
-    // leave other pooled connections with a stale prepared-statement view of the table.
-    let mut conn = pool.acquire().await?;
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS _type0_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)",
-    )
-    .execute(&mut *conn)
-    .await?;
-    let applied: Vec<i64> = sqlx::query_scalar("SELECT version FROM _type0_migrations")
-        .fetch_all(&mut *conn)
-        .await?;
-    for (version, sql) in SQLITE_MIGRATIONS {
-        if applied.contains(version) {
-            continue;
-        }
-        let mut tx = conn.begin().await?;
-        sqlx::raw_sql(*sql).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO _type0_migrations (version, applied_at) VALUES (?,?)")
-            .bind(version)
-            .bind(now())
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-    }
-    Ok(())
-}
-
 async fn migrate_pg(pool: &PgPool) -> Result<()> {
-    // One connection for all migrations (see migrate_sqlite).
+    // Run every migration on ONE connection so a schema-changing migration can't leave other pooled
+    // connections with a stale prepared-statement view of a table.
     let mut conn = pool.acquire().await?;
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS _type0_migrations (version BIGINT PRIMARY KEY, applied_at BIGINT NOT NULL)",
@@ -596,8 +380,7 @@ fn ts_opt(secs: Option<i64>) -> Result<Option<OffsetDateTime>> {
     secs.map(ts).transpose()
 }
 
-/// Conversation SELECT with the contact joined in (aliased so names don't clash). Shared verbatim by
-/// SQLite and Postgres — only the WHERE/LIMIT placeholders differ per backend.
+/// Conversation SELECT with the contact joined in (aliased so names don't clash).
 const CONV_SELECT: &str = "SELECT conv.*, ct.name AS contact_name, ct.identifier AS contact_identifier, ct.email AS contact_email FROM conversations conv LEFT JOIN contacts ct ON ct.id = conv.contact_id";
 
 /// Clamp a requested row limit into a sane range.
@@ -606,26 +389,6 @@ fn clamp_limit(limit: Option<i64>) -> i64 {
 }
 
 // --- metrics row helpers (parameterless aggregate queries) ---
-async fn sqlite_counts(pool: &SqlitePool, sql: &'static str) -> Result<Vec<Count>> {
-    let rows = sqlx::query(sql).fetch_all(pool).await?;
-    Ok(rows
-        .iter()
-        .map(|r| Count {
-            key: r.get::<Option<String>, _>(0).unwrap_or_default(),
-            count: r.get(1),
-        })
-        .collect())
-}
-async fn sqlite_idcounts(pool: &SqlitePool, sql: &'static str) -> Result<Vec<IdCount>> {
-    let rows = sqlx::query(sql).fetch_all(pool).await?;
-    Ok(rows
-        .iter()
-        .map(|r| IdCount {
-            id: r.get::<Option<i64>, _>(0),
-            count: r.get(1),
-        })
-        .collect())
-}
 async fn pg_counts(pool: &PgPool, sql: &'static str) -> Result<Vec<Count>> {
     let rows = sqlx::query(sql).fetch_all(pool).await?;
     Ok(rows
@@ -656,78 +419,6 @@ fn msg_count(counts: &[Count], kind: &str) -> i64 {
         .unwrap_or(0)
 }
 
-fn conv_from_row(r: &sqlx::sqlite::SqliteRow) -> Result<Conversation> {
-    let status = Status::parse(r.get::<String, _>("status").as_str())
-        .ok_or_else(|| StoreError::Data("bad status".into()))?;
-    let priority = Priority::parse(r.get::<String, _>("priority").as_str())
-        .ok_or_else(|| StoreError::Data("bad priority".into()))?;
-    let labels: Vec<String> =
-        serde_json::from_str(&r.get::<String, _>("labels")).unwrap_or_default();
-    Ok(Conversation {
-        id: r.get("id"),
-        channel: r.get("channel"),
-        status,
-        priority,
-        contact_id: r.get("contact_id"),
-        assignee_id: r.get("assignee_id"),
-        team_id: r.get("team_id"),
-        problem_id: r.get("problem_id"),
-        labels,
-        contact: Some(Contact {
-            id: r.get("contact_id"),
-            identifier: r.get("contact_identifier"),
-            name: r.get("contact_name"),
-            email: r.get("contact_email"),
-        }),
-        first_response_at: ts_opt(r.get("first_response_at"))?,
-        resolved_at: ts_opt(r.get("resolved_at"))?,
-        csat_score: r.get("csat_score"),
-        csat_comment: r.get("csat_comment"),
-        created_at: ts(r.get("created_at"))?,
-        last_activity_at: ts(r.get("last_activity_at"))?,
-    })
-}
-
-fn channel_from_row(r: &sqlx::sqlite::SqliteRow) -> Channel {
-    Channel {
-        token: r.get("token"),
-        hmac_secret: r.get("hmac_secret"),
-        kind: r.get("kind"),
-        identity_required: r.get::<i64, _>("identity_required") != 0,
-        label: r.get("label"),
-        product: r.get("product"),
-    }
-}
-
-fn article_from_row(r: &sqlx::sqlite::SqliteRow) -> Result<Article> {
-    Ok(Article {
-        id: r.get("id"),
-        slug: r.get("slug"),
-        title: r.get("title"),
-        body: r.get("body"),
-        category: r.get("category"),
-        published: r.get::<i64, _>("published") != 0,
-        visibility: r.get("visibility"),
-        created_at: ts(r.get("created_at"))?,
-        updated_at: ts(r.get("updated_at"))?,
-    })
-}
-
-fn audit_from_sqlite_row(r: &sqlx::sqlite::SqliteRow) -> Result<AuditEntry> {
-    Ok(AuditEntry {
-        id: r.get("id"),
-        at: ts(r.get("at"))?,
-        actor_kind: r.get("actor_kind"),
-        actor_id: r.get("actor_id"),
-        actor_label: r.get("actor_label"),
-        action: r.get("action"),
-        entity_type: r.get("entity_type"),
-        entity_id: r.get("entity_id"),
-        summary: r.get("summary"),
-        ip: r.get("ip"),
-    })
-}
-
 /// Severity ordering for escalation: a new signal can only raise a Problem's severity.
 fn sev_rank(s: &str) -> i32 {
     match s {
@@ -735,1294 +426,6 @@ fn sev_rank(s: &str) -> i32 {
         "warn" => 2,
         "info" => 1,
         _ => 0,
-    }
-}
-
-fn problem_update_from_sqlite_row(r: &sqlx::sqlite::SqliteRow) -> Result<ProblemUpdate> {
-    Ok(ProblemUpdate {
-        id: r.get("id"),
-        problem_id: r.get("problem_id"),
-        body: r.get("body"),
-        author: r.get("author"),
-        created_at: ts(r.get("created_at"))?,
-    })
-}
-
-fn problem_from_sqlite_row(r: &sqlx::sqlite::SqliteRow) -> Result<Problem> {
-    Ok(Problem {
-        id: r.get("id"),
-        slug: r.get("slug"),
-        title: r.get("title"),
-        kind: r.get("kind"),
-        route: r.get("route"),
-        status: r.get("status"),
-        severity: r.get("severity"),
-        affected_count: r.get("affected_count"),
-        occurrences: r.get("occurrences"),
-        public: r.get::<i64, _>("public") != 0,
-        product: r.get("product"),
-        first_seen: ts(r.get("first_seen"))?,
-        last_seen: ts(r.get("last_seen"))?,
-        created_at: ts(r.get("created_at"))?,
-        updated_at: ts(r.get("updated_at"))?,
-    })
-}
-
-fn team_from_row(r: &sqlx::sqlite::SqliteRow) -> Result<Team> {
-    Ok(Team {
-        id: r.get("id"),
-        name: r.get("name"),
-        created_at: ts(r.get("created_at"))?,
-    })
-}
-
-fn agent_from_row(r: &sqlx::sqlite::SqliteRow) -> Result<Agent> {
-    Ok(Agent {
-        id: r.get("id"),
-        email: r.get("email"),
-        name: r.get("name"),
-        role: r.get("role"),
-        active: r.get::<i64, _>("active") != 0,
-        created_at: ts(r.get("created_at"))?,
-    })
-}
-
-fn msg_from_row(r: &sqlx::sqlite::SqliteRow) -> Result<Message> {
-    let message_type = MessageType::parse(r.get::<String, _>("type").as_str())
-        .ok_or_else(|| StoreError::Data("bad message type".into()))?;
-    Ok(Message {
-        id: r.get("id"),
-        conversation_id: r.get("conversation_id"),
-        message_type,
-        content: r.get("content"),
-        private: r.get::<i64, _>("private") != 0,
-        created_at: ts(r.get("created_at"))?,
-    })
-}
-
-#[async_trait]
-impl Store for SqliteStore {
-    async fn create_contact(
-        &self,
-        identifier: Option<String>,
-        name: Option<String>,
-        email: Option<String>,
-    ) -> Result<Contact> {
-        let row = sqlx::query(
-            "INSERT INTO contacts (identifier, name, email, created_at) VALUES (?,?,?,?) RETURNING id",
-        )
-        .bind(&identifier)
-        .bind(&name)
-        .bind(&email)
-        .bind(now())
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(Contact {
-            id: row.get("id"),
-            identifier,
-            name,
-            email,
-        })
-    }
-
-    async fn get_contact(&self, id: i64) -> Result<Contact> {
-        let row = sqlx::query("SELECT id, identifier, name, email FROM contacts WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(StoreError::NotFound)?;
-        Ok(Contact {
-            id: row.get("id"),
-            identifier: row.get("identifier"),
-            name: row.get("name"),
-            email: row.get("email"),
-        })
-    }
-
-    async fn get_contact_by_email(&self, email: &str) -> Result<Contact> {
-        let row = sqlx::query(
-            "SELECT id, identifier, name, email FROM contacts WHERE email = ? ORDER BY id DESC LIMIT 1",
-        )
-        .bind(email)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(StoreError::NotFound)?;
-        Ok(Contact {
-            id: row.get("id"),
-            identifier: row.get("identifier"),
-            name: row.get("name"),
-            email: row.get("email"),
-        })
-    }
-
-    async fn get_contact_by_identifier(&self, identifier: &str) -> Result<Contact> {
-        let row = sqlx::query(
-            "SELECT id, identifier, name, email FROM contacts WHERE identifier = ? ORDER BY id DESC LIMIT 1",
-        )
-        .bind(identifier)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(StoreError::NotFound)?;
-        Ok(Contact {
-            id: row.get("id"),
-            identifier: row.get("identifier"),
-            name: row.get("name"),
-            email: row.get("email"),
-        })
-    }
-
-    async fn latest_open_conversation_for_contact(
-        &self,
-        contact_id: i64,
-        channel: &str,
-    ) -> Result<Option<Conversation>> {
-        // SQL is built only from a const SELECT + static text (values are bound), so it is injection-safe.
-        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "{CONV_SELECT} WHERE conv.contact_id = ? AND conv.channel = ? AND conv.status != 'resolved'
-             ORDER BY conv.last_activity_at DESC LIMIT 1"
-        )))
-        .bind(contact_id)
-        .bind(channel)
-        .fetch_optional(&self.pool)
-        .await?;
-        row.as_ref().map(conv_from_row).transpose()
-    }
-
-    async fn create_conversation(&self, new: NewConversation) -> Result<Conversation> {
-        let n = now();
-        let priority = new.priority.unwrap_or(Priority::None);
-        let id: i64 = sqlx::query(
-            "INSERT INTO conversations (channel, status, priority, contact_id, labels, created_at, last_activity_at)
-             VALUES (?,?,?,?,'[]',?,?) RETURNING id",
-        )
-        .bind(&new.channel)
-        .bind(Status::Pending.as_str())
-        .bind(priority.as_str())
-        .bind(new.contact_id)
-        .bind(n)
-        .bind(n)
-        .fetch_one(&self.pool)
-        .await?
-        .get("id");
-        self.get_conversation(id).await
-    }
-
-    async fn get_conversation(&self, id: i64) -> Result<Conversation> {
-        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "{CONV_SELECT} WHERE conv.id = ?"
-        )))
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(StoreError::NotFound)?;
-        conv_from_row(&row)
-    }
-
-    async fn list_conversations(&self, filter: ConversationFilter) -> Result<Vec<Conversation>> {
-        // Simple, index-friendly filtering; label match is a substring on the JSON array text.
-        let mut sql = format!("{CONV_SELECT} WHERE 1=1");
-        if filter.status.is_some() {
-            sql.push_str(" AND status = ?");
-        }
-        if filter.priority.is_some() {
-            sql.push_str(" AND priority = ?");
-        }
-        if filter.assignee_id.is_some() {
-            sql.push_str(" AND assignee_id = ?");
-        }
-        if filter.label.is_some() {
-            sql.push_str(" AND labels LIKE ?");
-        }
-        if filter.channel.is_some() {
-            sql.push_str(" AND channel = ?");
-        }
-        if filter.team_id.is_some() {
-            sql.push_str(" AND team_id = ?");
-        }
-        sql.push_str(" ORDER BY last_activity_at DESC LIMIT ?");
-
-        let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
-        if let Some(s) = filter.status {
-            q = q.bind(s.as_str().to_string());
-        }
-        if let Some(p) = filter.priority {
-            q = q.bind(p.as_str().to_string());
-        }
-        if let Some(a) = filter.assignee_id {
-            q = q.bind(a);
-        }
-        if let Some(l) = filter.label {
-            q = q.bind(format!("%\"{l}\"%"));
-        }
-        if let Some(c) = filter.channel {
-            q = q.bind(c);
-        }
-        if let Some(t) = filter.team_id {
-            q = q.bind(t);
-        }
-        q = q.bind(clamp_limit(filter.limit));
-        let rows = q.fetch_all(&self.pool).await?;
-        rows.iter().map(conv_from_row).collect()
-    }
-
-    async fn metrics(&self, since: i64) -> Result<Metrics> {
-        let p = &self.pool;
-        let msgs = sqlite_counts(p, "SELECT type, COUNT(*) FROM messages GROUP BY type").await?;
-        let csat_count: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM conversations WHERE csat_score IS NOT NULL")
-                .fetch_one(p)
-                .await?;
-        let csat_avg: Option<f64> = sqlx::query_scalar(
-            "SELECT AVG(csat_score) FROM conversations WHERE csat_score IS NOT NULL",
-        )
-        .fetch_one(p)
-        .await?;
-        let csat_satisfied: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM conversations WHERE csat_score >= 4")
-                .fetch_one(p)
-                .await?;
-        let afr: Option<f64> = sqlx::query_scalar(
-            "SELECT AVG(first_response_at - created_at) FROM conversations WHERE first_response_at IS NOT NULL",
-        )
-        .fetch_one(p)
-        .await?;
-        let ares: Option<f64> = sqlx::query_scalar(
-            "SELECT AVG(resolved_at - created_at) FROM conversations WHERE resolved_at IS NOT NULL",
-        )
-        .fetch_one(p)
-        .await?;
-        let created: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM conversations WHERE created_at >= ?")
-                .bind(since)
-                .fetch_one(p)
-                .await?;
-        let resolved: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM conversations WHERE status = 'resolved' AND last_activity_at >= ?",
-        )
-        .bind(since)
-        .fetch_one(p)
-        .await?;
-        Ok(Metrics {
-            window_days: 0, // filled by the caller
-            open: sqlx::query_scalar("SELECT COUNT(*) FROM conversations WHERE status != 'resolved'")
-                .fetch_one(p)
-                .await?,
-            by_status: sqlite_counts(p, "SELECT status, COUNT(*) FROM conversations GROUP BY status")
-                .await?,
-            by_priority: sqlite_counts(
-                p,
-                "SELECT priority, COUNT(*) FROM conversations GROUP BY priority",
-            )
-            .await?,
-            by_channel: sqlite_counts(
-                p,
-                "SELECT channel, COUNT(*) FROM conversations GROUP BY channel ORDER BY 2 DESC",
-            )
-            .await?,
-            by_team: sqlite_idcounts(p, "SELECT team_id, COUNT(*) FROM conversations GROUP BY team_id")
-                .await?,
-            open_per_agent: sqlite_idcounts(
-                p,
-                "SELECT assignee_id, COUNT(*) FROM conversations
-                 WHERE status != 'resolved' AND assignee_id IS NOT NULL GROUP BY assignee_id ORDER BY 2 DESC",
-            )
-            .await?,
-            created,
-            resolved,
-            avg_first_response_secs: afr.map(|f| f as i64),
-            avg_resolution_secs: ares.map(|f| f as i64),
-            messages_incoming: msg_count(&msgs, "incoming"),
-            messages_outgoing: msg_count(&msgs, "outgoing"),
-            messages_activity: msg_count(&msgs, "activity"),
-            sla_response_breached: None,
-            sla_resolution_breached: None,
-            csat_count,
-            csat_avg,
-            csat_satisfied,
-        })
-    }
-
-    async fn sla_breaches(
-        &self,
-        now: i64,
-        response_secs: i64,
-        resolution_secs: i64,
-    ) -> Result<(i64, i64)> {
-        let response: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM conversations
-             WHERE status != 'resolved' AND first_response_at IS NULL AND (? - created_at) > ?",
-        )
-        .bind(now)
-        .bind(response_secs)
-        .fetch_one(&self.pool)
-        .await?;
-        let resolution: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM conversations
-             WHERE status != 'resolved' AND (? - created_at) > ?",
-        )
-        .bind(now)
-        .bind(resolution_secs)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok((response, resolution))
-    }
-
-    async fn sla_unnotified(
-        &self,
-        now: i64,
-        response_secs: i64,
-        resolution_secs: i64,
-    ) -> Result<Vec<(i64, String)>> {
-        let mut out = Vec::new();
-        let resp: Vec<i64> = sqlx::query_scalar(
-            "SELECT id FROM conversations
-             WHERE status != 'resolved' AND first_response_at IS NULL
-               AND (? - created_at) > ? AND response_breach_notified IS NULL",
-        )
-        .bind(now)
-        .bind(response_secs)
-        .fetch_all(&self.pool)
-        .await?;
-        out.extend(resp.into_iter().map(|id| (id, "response".to_string())));
-        let res: Vec<i64> = sqlx::query_scalar(
-            "SELECT id FROM conversations
-             WHERE status != 'resolved'
-               AND (? - created_at) > ? AND resolution_breach_notified IS NULL",
-        )
-        .bind(now)
-        .bind(resolution_secs)
-        .fetch_all(&self.pool)
-        .await?;
-        out.extend(res.into_iter().map(|id| (id, "resolution".to_string())));
-        Ok(out)
-    }
-
-    async fn mark_sla_notified(&self, conversation_id: i64, kind: &str) -> Result<()> {
-        let col = match kind {
-            "response" => "response_breach_notified",
-            _ => "resolution_breach_notified",
-        };
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE conversations SET {col} = ? WHERE id = ?"
-        )))
-        .bind(now())
-        .bind(conversation_id)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    async fn set_csat(
-        &self,
-        conversation_id: i64,
-        score: i64,
-        comment: Option<&str>,
-    ) -> Result<()> {
-        let r = sqlx::query(
-            "UPDATE conversations SET csat_score = ?, csat_comment = ?, csat_at = ? WHERE id = ?",
-        )
-        .bind(score)
-        .bind(comment)
-        .bind(now())
-        .bind(conversation_id)
-        .execute(&self.pool)
-        .await?;
-        if r.rows_affected() == 0 {
-            return Err(StoreError::NotFound);
-        }
-        Ok(())
-    }
-
-    async fn update_conversation(&self, id: i64, patch: ConversationPatch) -> Result<Conversation> {
-        // Ensure it exists (clear 404).
-        self.get_conversation(id).await?;
-        if let Some(s) = patch.status {
-            // Stamp resolved_at on resolve; clear it on reopen.
-            let resolved_at: Option<i64> = (s == Status::Resolved).then(now);
-            sqlx::query(
-                "UPDATE conversations SET status = ?, last_activity_at = ?, resolved_at = ? WHERE id = ?",
-            )
-            .bind(s.as_str())
-            .bind(now())
-            .bind(resolved_at)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        }
-        if let Some(p) = patch.priority {
-            sqlx::query("UPDATE conversations SET priority = ? WHERE id = ?")
-                .bind(p.as_str())
-                .bind(id)
-                .execute(&self.pool)
-                .await?;
-        }
-        if let Some(a) = patch.assignee_id {
-            // `a` is Option<i64>: Some(n) assigns, None unassigns (binds SQL NULL).
-            sqlx::query("UPDATE conversations SET assignee_id = ? WHERE id = ?")
-                .bind(a)
-                .bind(id)
-                .execute(&self.pool)
-                .await?;
-        }
-        if let Some(t) = patch.team_id {
-            sqlx::query("UPDATE conversations SET team_id = ? WHERE id = ?")
-                .bind(t)
-                .bind(id)
-                .execute(&self.pool)
-                .await?;
-        }
-        if let Some(labels) = patch.labels {
-            let json = serde_json::to_string(&labels).unwrap_or_else(|_| "[]".into());
-            sqlx::query("UPDATE conversations SET labels = ? WHERE id = ?")
-                .bind(json)
-                .bind(id)
-                .execute(&self.pool)
-                .await?;
-        }
-        self.get_conversation(id).await
-    }
-
-    async fn create_message(&self, conversation_id: i64, new: NewMessage) -> Result<Message> {
-        self.get_conversation(conversation_id).await?; // 404 if missing
-        let n = now();
-        let id: i64 = sqlx::query(
-            "INSERT INTO messages (conversation_id, type, content, private, created_at)
-             VALUES (?,?,?,?,?) RETURNING id",
-        )
-        .bind(conversation_id)
-        .bind(new.message_type.as_str())
-        .bind(&new.content)
-        .bind(new.private as i64)
-        .bind(n)
-        .fetch_one(&self.pool)
-        .await?
-        .get("id");
-        sqlx::query("UPDATE conversations SET last_activity_at = ? WHERE id = ?")
-            .bind(n)
-            .bind(conversation_id)
-            .execute(&self.pool)
-            .await?;
-        // First agent reply stamps the first-response time (for SLA / metrics).
-        if new.message_type == MessageType::Outgoing {
-            sqlx::query(
-                "UPDATE conversations SET first_response_at = ? WHERE id = ? AND first_response_at IS NULL",
-            )
-            .bind(n)
-            .bind(conversation_id)
-            .execute(&self.pool)
-            .await?;
-        }
-        Ok(Message {
-            id,
-            conversation_id,
-            message_type: new.message_type,
-            content: new.content,
-            private: new.private,
-            created_at: ts(n)?,
-        })
-    }
-
-    async fn list_messages(&self, conversation_id: i64) -> Result<Vec<Message>> {
-        let rows = sqlx::query("SELECT * FROM messages WHERE conversation_id = ? ORDER BY id ASC")
-            .bind(conversation_id)
-            .fetch_all(&self.pool)
-            .await?;
-        rows.iter().map(msg_from_row).collect()
-    }
-
-    async fn messages_since(
-        &self,
-        conversation_id: i64,
-        after_id: i64,
-        limit: i64,
-    ) -> Result<Vec<Message>> {
-        let rows = sqlx::query(
-            "SELECT * FROM messages WHERE conversation_id = ? AND id > ? ORDER BY id ASC LIMIT ?",
-        )
-        .bind(conversation_id)
-        .bind(after_id)
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter().map(msg_from_row).collect()
-    }
-
-    async fn create_agent(
-        &self,
-        email: &str,
-        name: &str,
-        password_hash: &str,
-        role: &str,
-    ) -> Result<Agent> {
-        let id: i64 = sqlx::query(
-            "INSERT INTO agents (email, name, password_hash, role, active, created_at)
-             VALUES (?,?,?,?,1,?) RETURNING id",
-        )
-        .bind(email)
-        .bind(name)
-        .bind(password_hash)
-        .bind(role)
-        .bind(now())
-        .fetch_one(&self.pool)
-        .await?
-        .get("id");
-        self.get_agent(id).await
-    }
-
-    async fn get_agent(&self, id: i64) -> Result<Agent> {
-        let row = sqlx::query(
-            "SELECT id, email, name, role, active, created_at FROM agents WHERE id = ?",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(StoreError::NotFound)?;
-        agent_from_row(&row)
-    }
-
-    async fn list_agents(&self) -> Result<Vec<Agent>> {
-        let rows = sqlx::query(
-            "SELECT id, email, name, role, active, created_at FROM agents ORDER BY name ASC",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter().map(agent_from_row).collect()
-    }
-
-    async fn count_agents(&self) -> Result<i64> {
-        Ok(sqlx::query_scalar("SELECT COUNT(*) FROM agents")
-            .fetch_one(&self.pool)
-            .await?)
-    }
-
-    async fn agent_auth(&self, email: &str) -> Result<(Agent, String)> {
-        let row = sqlx::query(
-            "SELECT id, email, name, role, active, password_hash, created_at
-             FROM agents WHERE email = ? AND active = 1",
-        )
-        .bind(email)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(StoreError::NotFound)?;
-        let hash: String = row.get("password_hash");
-        Ok((agent_from_row(&row)?, hash))
-    }
-
-    async fn create_session(&self, token: &str, agent_id: i64, expires_at: i64) -> Result<()> {
-        sqlx::query(
-            "INSERT INTO sessions (token, agent_id, created_at, expires_at) VALUES (?,?,?,?)",
-        )
-        .bind(token)
-        .bind(agent_id)
-        .bind(now())
-        .bind(expires_at)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    async fn session_agent(&self, token: &str) -> Result<Agent> {
-        let row = sqlx::query(
-            "SELECT a.id, a.email, a.name, a.role, a.active, a.created_at
-             FROM sessions s JOIN agents a ON a.id = s.agent_id
-             WHERE s.token = ? AND a.active = 1 AND s.expires_at > ?",
-        )
-        .bind(token)
-        .bind(now())
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(StoreError::NotFound)?;
-        agent_from_row(&row)
-    }
-
-    async fn renew_session(&self, token: &str, expires_at: i64) -> Result<()> {
-        sqlx::query("UPDATE sessions SET expires_at = ? WHERE token = ?")
-            .bind(expires_at)
-            .bind(token)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    async fn delete_session(&self, token: &str) -> Result<()> {
-        sqlx::query("DELETE FROM sessions WHERE token = ?")
-            .bind(token)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    async fn delete_expired_sessions(&self, now: i64) -> Result<u64> {
-        let r = sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
-            .bind(now)
-            .execute(&self.pool)
-            .await?;
-        Ok(r.rows_affected())
-    }
-
-    async fn create_channel(&self, channel: &Channel) -> Result<Channel> {
-        let n = now();
-        sqlx::query(
-            "INSERT INTO channels (token, hmac_secret, kind, identity_required, label, product, created_at, updated_at)
-             VALUES (?,?,?,?,?,?,?,?)",
-        )
-        .bind(&channel.token)
-        .bind(&channel.hmac_secret)
-        .bind(&channel.kind)
-        .bind(channel.identity_required as i64)
-        .bind(&channel.label)
-        .bind(&channel.product)
-        .bind(n)
-        .bind(n)
-        .execute(&self.pool)
-        .await?;
-        self.get_channel(&channel.token).await
-    }
-
-    async fn get_channel(&self, token: &str) -> Result<Channel> {
-        let row = sqlx::query("SELECT * FROM channels WHERE token = ?")
-            .bind(token)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(StoreError::NotFound)?;
-        Ok(channel_from_row(&row))
-    }
-
-    async fn list_channels(&self) -> Result<Vec<Channel>> {
-        let rows = sqlx::query("SELECT * FROM channels ORDER BY token ASC")
-            .fetch_all(&self.pool)
-            .await?;
-        Ok(rows.iter().map(channel_from_row).collect())
-    }
-
-    async fn update_channel(&self, token: &str, patch: ChannelPatch) -> Result<Channel> {
-        self.get_channel(token).await?;
-        if let Some(s) = patch.hmac_secret {
-            sqlx::query("UPDATE channels SET hmac_secret = ? WHERE token = ?")
-                .bind(s)
-                .bind(token)
-                .execute(&self.pool)
-                .await?;
-        }
-        if let Some(k) = patch.kind {
-            sqlx::query("UPDATE channels SET kind = ? WHERE token = ?")
-                .bind(k)
-                .bind(token)
-                .execute(&self.pool)
-                .await?;
-        }
-        if let Some(b) = patch.identity_required {
-            sqlx::query("UPDATE channels SET identity_required = ? WHERE token = ?")
-                .bind(b as i64)
-                .bind(token)
-                .execute(&self.pool)
-                .await?;
-        }
-        if let Some(l) = patch.label {
-            let v = if l.is_empty() { None } else { Some(l) };
-            sqlx::query("UPDATE channels SET label = ? WHERE token = ?")
-                .bind(v)
-                .bind(token)
-                .execute(&self.pool)
-                .await?;
-        }
-        if let Some(p) = patch.product {
-            let v = if p.is_empty() { None } else { Some(p) };
-            sqlx::query("UPDATE channels SET product = ? WHERE token = ?")
-                .bind(v)
-                .bind(token)
-                .execute(&self.pool)
-                .await?;
-        }
-        sqlx::query("UPDATE channels SET updated_at = ? WHERE token = ?")
-            .bind(now())
-            .bind(token)
-            .execute(&self.pool)
-            .await?;
-        self.get_channel(token).await
-    }
-
-    async fn delete_channel(&self, token: &str) -> Result<()> {
-        let r = sqlx::query("DELETE FROM channels WHERE token = ?")
-            .bind(token)
-            .execute(&self.pool)
-            .await?;
-        if r.rows_affected() == 0 {
-            return Err(StoreError::NotFound);
-        }
-        Ok(())
-    }
-
-    async fn create_article(
-        &self,
-        slug: &str,
-        title: &str,
-        body: &str,
-        category: Option<&str>,
-        published: bool,
-    ) -> Result<Article> {
-        let n = now();
-        let id: i64 = sqlx::query(
-            "INSERT INTO articles (slug, title, body, category, published, created_at, updated_at)
-             VALUES (?,?,?,?,?,?,?) RETURNING id",
-        )
-        .bind(slug)
-        .bind(title)
-        .bind(body)
-        .bind(category)
-        .bind(published as i64)
-        .bind(n)
-        .bind(n)
-        .fetch_one(&self.pool)
-        .await?
-        .get("id");
-        self.get_article(id).await
-    }
-
-    async fn get_article(&self, id: i64) -> Result<Article> {
-        let row = sqlx::query("SELECT * FROM articles WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(StoreError::NotFound)?;
-        article_from_row(&row)
-    }
-
-    async fn get_article_by_slug(&self, slug: &str) -> Result<Article> {
-        let row = sqlx::query("SELECT * FROM articles WHERE slug = ?")
-            .bind(slug)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(StoreError::NotFound)?;
-        article_from_row(&row)
-    }
-
-    async fn list_articles(&self, filter: ArticleFilter) -> Result<Vec<Article>> {
-        let mut sql = String::from("SELECT * FROM articles WHERE 1=1");
-        if filter.published_only {
-            sql.push_str(" AND published = 1");
-        }
-        if filter.category.is_some() {
-            sql.push_str(" AND category = ?");
-        }
-        if filter.q.is_some() {
-            sql.push_str(" AND (title LIKE ? OR body LIKE ?)");
-        }
-        if filter.visibility.is_some() {
-            sql.push_str(" AND visibility = ?");
-        }
-        sql.push_str(" ORDER BY updated_at DESC LIMIT ?");
-
-        let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
-        if let Some(c) = &filter.category {
-            q = q.bind(c.clone());
-        }
-        if let Some(term) = &filter.q {
-            let like = format!("%{term}%");
-            q = q.bind(like.clone()).bind(like);
-        }
-        if let Some(v) = &filter.visibility {
-            q = q.bind(v.clone());
-        }
-        q = q.bind(filter.limit.unwrap_or(100).clamp(1, 500));
-        let rows = q.fetch_all(&self.pool).await?;
-        rows.iter().map(article_from_row).collect()
-    }
-
-    async fn update_article(&self, id: i64, patch: ArticlePatch) -> Result<Article> {
-        self.get_article(id).await?; // 404 if missing
-        if let Some(s) = patch.slug {
-            sqlx::query("UPDATE articles SET slug = ? WHERE id = ?")
-                .bind(s)
-                .bind(id)
-                .execute(&self.pool)
-                .await?;
-        }
-        if let Some(t) = patch.title {
-            sqlx::query("UPDATE articles SET title = ? WHERE id = ?")
-                .bind(t)
-                .bind(id)
-                .execute(&self.pool)
-                .await?;
-        }
-        if let Some(b) = patch.body {
-            sqlx::query("UPDATE articles SET body = ? WHERE id = ?")
-                .bind(b)
-                .bind(id)
-                .execute(&self.pool)
-                .await?;
-        }
-        if let Some(c) = patch.category {
-            // Empty string clears the category.
-            let val = if c.is_empty() { None } else { Some(c) };
-            sqlx::query("UPDATE articles SET category = ? WHERE id = ?")
-                .bind(val)
-                .bind(id)
-                .execute(&self.pool)
-                .await?;
-        }
-        if let Some(p) = patch.published {
-            sqlx::query("UPDATE articles SET published = ? WHERE id = ?")
-                .bind(p as i64)
-                .bind(id)
-                .execute(&self.pool)
-                .await?;
-        }
-        if let Some(v) = patch.visibility {
-            sqlx::query("UPDATE articles SET visibility = ? WHERE id = ?")
-                .bind(v)
-                .bind(id)
-                .execute(&self.pool)
-                .await?;
-        }
-        sqlx::query("UPDATE articles SET updated_at = ? WHERE id = ?")
-            .bind(now())
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        self.get_article(id).await
-    }
-
-    async fn delete_article(&self, id: i64) -> Result<()> {
-        let r = sqlx::query("DELETE FROM articles WHERE id = ?")
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        if r.rows_affected() == 0 {
-            return Err(StoreError::NotFound);
-        }
-        Ok(())
-    }
-
-    async fn record_audit(&self, e: NewAudit) -> Result<()> {
-        sqlx::query(
-            "INSERT INTO audit_log (at, actor_kind, actor_id, actor_label, action, entity_type, entity_id, summary, ip) \
-             VALUES (?,?,?,?,?,?,?,?,?)",
-        )
-        .bind(now())
-        .bind(e.actor_kind)
-        .bind(e.actor_id)
-        .bind(e.actor_label)
-        .bind(e.action)
-        .bind(e.entity_type)
-        .bind(e.entity_id)
-        .bind(e.summary)
-        .bind(e.ip)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    async fn list_audit(&self, filter: AuditFilter) -> Result<Vec<AuditEntry>> {
-        let mut sql = String::from("SELECT * FROM audit_log WHERE 1=1");
-        if filter.entity_type.is_some() {
-            sql.push_str(" AND entity_type = ?");
-        }
-        if filter.action.is_some() {
-            sql.push_str(" AND action = ?");
-        }
-        if filter.actor_id.is_some() {
-            sql.push_str(" AND actor_id = ?");
-        }
-        sql.push_str(" ORDER BY id DESC LIMIT ?");
-        let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
-        if let Some(t) = &filter.entity_type {
-            q = q.bind(t.clone());
-        }
-        if let Some(a) = &filter.action {
-            q = q.bind(a.clone());
-        }
-        if let Some(id) = filter.actor_id {
-            q = q.bind(id);
-        }
-        q = q.bind(clamp_limit(filter.limit));
-        let rows = q.fetch_all(&self.pool).await?;
-        rows.iter().map(audit_from_sqlite_row).collect()
-    }
-
-    async fn find_open_problem(&self, kind: &str, route: &str) -> Result<Option<Problem>> {
-        let row = sqlx::query(
-            "SELECT * FROM problems WHERE kind = ? AND route = ? AND status != 'resolved' \
-             ORDER BY id DESC LIMIT 1",
-        )
-        .bind(kind)
-        .bind(route)
-        .fetch_optional(&self.pool)
-        .await?;
-        row.as_ref().map(problem_from_sqlite_row).transpose()
-    }
-
-    async fn create_problem(
-        &self,
-        slug: &str,
-        title: &str,
-        kind: &str,
-        route: &str,
-        severity: &str,
-        product: Option<&str>,
-    ) -> Result<Problem> {
-        let n = now();
-        let id: i64 = sqlx::query(
-            "INSERT INTO problems (slug, title, kind, route, status, severity, affected_count, \
-             occurrences, product, first_seen, last_seen, created_at, updated_at) \
-             VALUES (?,?,?,?,'open',?,0,0,?,?,?,?,?) RETURNING id",
-        )
-        .bind(slug)
-        .bind(title)
-        .bind(kind)
-        .bind(route)
-        .bind(severity)
-        .bind(product)
-        .bind(n)
-        .bind(n)
-        .bind(n)
-        .bind(n)
-        .fetch_one(&self.pool)
-        .await?
-        .get("id");
-        self.get_problem(id).await
-    }
-
-    async fn get_problem(&self, id: i64) -> Result<Problem> {
-        let row = sqlx::query("SELECT * FROM problems WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(StoreError::NotFound)?;
-        problem_from_sqlite_row(&row)
-    }
-
-    async fn list_problems(&self, filter: ProblemFilter) -> Result<Vec<Problem>> {
-        let mut sql = String::from("SELECT * FROM problems WHERE 1=1");
-        match &filter.status {
-            Some(_) => sql.push_str(" AND status = ?"),
-            None => sql.push_str(" AND status != 'resolved'"),
-        }
-        if filter.kind.is_some() {
-            sql.push_str(" AND kind = ?");
-        }
-        sql.push_str(" ORDER BY last_seen DESC LIMIT ?");
-        let mut q = sqlx::query(sqlx::AssertSqlSafe(sql));
-        if let Some(s) = &filter.status {
-            q = q.bind(s.clone());
-        }
-        if let Some(k) = &filter.kind {
-            q = q.bind(k.clone());
-        }
-        q = q.bind(clamp_limit(filter.limit));
-        let rows = q.fetch_all(&self.pool).await?;
-        rows.iter().map(problem_from_sqlite_row).collect()
-    }
-
-    async fn record_signal(&self, problem_id: i64, new: NewSignal) -> Result<Problem> {
-        let n = now();
-        // Idempotent insert by dedup_key; rows_affected == 0 means we've already seen this signal.
-        let inserted = sqlx::query(
-            "INSERT OR IGNORE INTO signals (problem_id, kind, route, severity, count, source, \
-             contact_id, dedup_key, meta, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
-        )
-        .bind(problem_id)
-        .bind(&new.kind)
-        .bind(&new.route)
-        .bind(&new.severity)
-        .bind(new.count)
-        .bind(&new.source)
-        .bind(new.contact_id)
-        .bind(&new.dedup_key)
-        .bind(&new.meta)
-        .bind(n)
-        .execute(&self.pool)
-        .await?
-        .rows_affected()
-            > 0;
-        if inserted {
-            let p = self.get_problem(problem_id).await?;
-            let severity = if sev_rank(&new.severity) > sev_rank(&p.severity) {
-                new.severity.clone()
-            } else {
-                p.severity.clone()
-            };
-            sqlx::query(
-                "UPDATE problems SET occurrences = occurrences + ?, last_seen = ?, severity = ?, \
-                 updated_at = ? WHERE id = ?",
-            )
-            .bind(new.count)
-            .bind(n)
-            .bind(severity)
-            .bind(n)
-            .bind(problem_id)
-            .execute(&self.pool)
-            .await?;
-        }
-        // Link the affected contact (idempotent); a newly linked contact bumps affected_count.
-        if let Some(cid) = new.contact_id {
-            let linked = sqlx::query(
-                "INSERT OR IGNORE INTO problem_contacts (problem_id, contact_id, first_seen) VALUES (?,?,?)",
-            )
-            .bind(problem_id)
-            .bind(cid)
-            .bind(n)
-            .execute(&self.pool)
-            .await?
-            .rows_affected()
-                > 0;
-            if linked {
-                sqlx::query("UPDATE problems SET affected_count = affected_count + 1 WHERE id = ?")
-                    .bind(problem_id)
-                    .execute(&self.pool)
-                    .await?;
-            }
-        }
-        self.get_problem(problem_id).await
-    }
-
-    async fn affected_contacts(&self, problem_id: i64) -> Result<Vec<AffectedContact>> {
-        let rows = sqlx::query(
-            "SELECT c.*, pc.outreach_conversation_id AS outreach_conversation_id \
-             FROM problem_contacts pc JOIN contacts c ON c.id = pc.contact_id \
-             WHERE pc.problem_id = ? ORDER BY pc.first_seen",
-        )
-        .bind(problem_id)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .iter()
-            .map(|r| AffectedContact {
-                contact: Contact {
-                    id: r.get("id"),
-                    identifier: r.get("identifier"),
-                    name: r.get("name"),
-                    email: r.get("email"),
-                },
-                outreach_conversation_id: r.get("outreach_conversation_id"),
-            })
-            .collect())
-    }
-
-    async fn set_outreach(
-        &self,
-        problem_id: i64,
-        contact_id: i64,
-        conversation_id: i64,
-    ) -> Result<()> {
-        sqlx::query(
-            "UPDATE problem_contacts SET outreach_conversation_id = ? WHERE problem_id = ? AND contact_id = ?",
-        )
-        .bind(conversation_id)
-        .bind(problem_id)
-        .bind(contact_id)
-        .execute(&self.pool)
-        .await?;
-        sqlx::query("UPDATE conversations SET problem_id = ? WHERE id = ?")
-            .bind(problem_id)
-            .bind(conversation_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    async fn update_problem_status(&self, id: i64, status: &str) -> Result<Problem> {
-        sqlx::query("UPDATE problems SET status = ?, updated_at = ? WHERE id = ?")
-            .bind(status)
-            .bind(now())
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        self.get_problem(id).await
-    }
-
-    async fn set_problem_public(&self, id: i64, public: bool) -> Result<Problem> {
-        sqlx::query("UPDATE problems SET public = ?, updated_at = ? WHERE id = ?")
-            .bind(public as i64)
-            .bind(now())
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        self.get_problem(id).await
-    }
-
-    async fn add_problem_update(
-        &self,
-        problem_id: i64,
-        body: &str,
-        author: Option<&str>,
-    ) -> Result<ProblemUpdate> {
-        self.get_problem(problem_id).await?; // 404 if missing
-        let n = now();
-        let id: i64 = sqlx::query(
-            "INSERT INTO problem_updates (problem_id, body, author, created_at) VALUES (?,?,?,?) RETURNING id",
-        )
-        .bind(problem_id)
-        .bind(body)
-        .bind(author)
-        .bind(n)
-        .fetch_one(&self.pool)
-        .await?
-        .get("id");
-        sqlx::query("UPDATE problems SET updated_at = ? WHERE id = ?")
-            .bind(n)
-            .bind(problem_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(ProblemUpdate {
-            id,
-            problem_id,
-            body: body.to_string(),
-            author: author.map(str::to_string),
-            created_at: ts(n)?,
-        })
-    }
-
-    async fn list_problem_updates(&self, problem_id: i64) -> Result<Vec<ProblemUpdate>> {
-        let rows =
-            sqlx::query("SELECT * FROM problem_updates WHERE problem_id = ? ORDER BY id DESC")
-                .bind(problem_id)
-                .fetch_all(&self.pool)
-                .await?;
-        rows.iter().map(problem_update_from_sqlite_row).collect()
-    }
-
-    async fn list_public_problems(&self) -> Result<Vec<Problem>> {
-        let rows = sqlx::query("SELECT * FROM problems WHERE public = 1 ORDER BY last_seen DESC")
-            .fetch_all(&self.pool)
-            .await?;
-        rows.iter().map(problem_from_sqlite_row).collect()
-    }
-
-    async fn get_public_problem(&self, slug: &str) -> Result<Problem> {
-        let row = sqlx::query("SELECT * FROM problems WHERE slug = ? AND public = 1")
-            .bind(slug)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(StoreError::NotFound)?;
-        problem_from_sqlite_row(&row)
-    }
-
-    async fn create_team(&self, name: &str) -> Result<Team> {
-        let id: i64 = sqlx::query("INSERT INTO teams (name, created_at) VALUES (?,?) RETURNING id")
-            .bind(name)
-            .bind(now())
-            .fetch_one(&self.pool)
-            .await?
-            .get("id");
-        self.get_team(id).await
-    }
-
-    async fn get_team(&self, id: i64) -> Result<Team> {
-        let row = sqlx::query("SELECT id, name, created_at FROM teams WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(StoreError::NotFound)?;
-        team_from_row(&row)
-    }
-
-    async fn get_team_by_name(&self, name: &str) -> Result<Team> {
-        let row = sqlx::query("SELECT id, name, created_at FROM teams WHERE name = ?")
-            .bind(name)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(StoreError::NotFound)?;
-        team_from_row(&row)
-    }
-
-    async fn list_teams(&self) -> Result<Vec<Team>> {
-        let rows = sqlx::query("SELECT id, name, created_at FROM teams ORDER BY name ASC")
-            .fetch_all(&self.pool)
-            .await?;
-        rows.iter().map(team_from_row).collect()
-    }
-
-    async fn add_team_member(&self, team_id: i64, agent_id: i64) -> Result<()> {
-        sqlx::query(
-            "INSERT INTO team_members (team_id, agent_id) VALUES (?,?)
-             ON CONFLICT(team_id, agent_id) DO NOTHING",
-        )
-        .bind(team_id)
-        .bind(agent_id)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    async fn remove_team_member(&self, team_id: i64, agent_id: i64) -> Result<()> {
-        sqlx::query("DELETE FROM team_members WHERE team_id = ? AND agent_id = ?")
-            .bind(team_id)
-            .bind(agent_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    async fn list_team_members(&self, team_id: i64) -> Result<Vec<Agent>> {
-        let rows = sqlx::query(
-            "SELECT a.id, a.email, a.name, a.role, a.active, a.created_at
-             FROM team_members tm JOIN agents a ON a.id = tm.agent_id
-             WHERE tm.team_id = ? ORDER BY a.name ASC",
-        )
-        .bind(team_id)
-        .fetch_all(&self.pool)
-        .await?;
-        rows.iter().map(agent_from_row).collect()
-    }
-
-    async fn least_loaded_member(&self, team_id: i64) -> Result<Option<i64>> {
-        let row = sqlx::query(
-            "SELECT a.id AS id
-             FROM team_members tm
-             JOIN agents a ON a.id = tm.agent_id AND a.active = 1
-             LEFT JOIN conversations c ON c.assignee_id = a.id AND c.status != 'resolved'
-             WHERE tm.team_id = ?
-             GROUP BY a.id
-             ORDER BY COUNT(c.id) ASC, a.id ASC
-             LIMIT 1",
-        )
-        .bind(team_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| r.get::<i64, _>("id")))
-    }
-
-    async fn create_contact_channel(
-        &self,
-        source_id: &str,
-        stream_token: &str,
-        contact_id: i64,
-        channel_token: &str,
-    ) -> Result<ContactChannel> {
-        sqlx::query(
-            "INSERT INTO contact_channels (source_id, stream_token, contact_id, channel_token, created_at)
-             VALUES (?,?,?,?,?)",
-        )
-        .bind(source_id)
-        .bind(stream_token)
-        .bind(contact_id)
-        .bind(channel_token)
-        .bind(now())
-        .execute(&self.pool)
-        .await?;
-        Ok(ContactChannel {
-            source_id: source_id.to_string(),
-            stream_token: stream_token.to_string(),
-            contact_id,
-            channel_token: channel_token.to_string(),
-        })
-    }
-
-    async fn get_contact_channel(&self, source_id: &str) -> Result<ContactChannel> {
-        let row = sqlx::query(
-            "SELECT source_id, stream_token, contact_id, channel_token FROM contact_channels WHERE source_id = ?",
-        )
-        .bind(source_id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(StoreError::NotFound)?;
-        Ok(ContactChannel {
-            source_id: row.get("source_id"),
-            stream_token: row.get("stream_token"),
-            contact_id: row.get("contact_id"),
-            channel_token: row.get("channel_token"),
-        })
     }
 }
 
@@ -3377,15 +1780,66 @@ impl Store for PgStore {
             channel_token: row.get("channel_token"),
         })
     }
+
+    async fn login_lockout_status(&self, account: &str) -> Result<Option<std::time::Duration>> {
+        match zero_auth::lockout::check(&self.pool, account).await {
+            Ok(()) => Ok(None),
+            Err(zero_auth::lockout::CheckError::Locked(l)) => Ok(Some(l.retry_after)),
+            Err(zero_auth::lockout::CheckError::Db(e)) => Err(StoreError::Db(e)),
+        }
+    }
+
+    async fn record_login_failure(&self, account: &str) -> Result<()> {
+        zero_auth::lockout::record_failure(
+            &self.pool,
+            account,
+            zero_auth::lockout::Policy::default(),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn clear_login_failures(&self, account: &str) -> Result<()> {
+        zero_auth::lockout::clear(&self.pool, account).await?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Serialize DB tests within this binary: they share one throwaway Postgres and each truncates
+    /// it on entry, so they must not run concurrently. An async-aware mutex so the guard may be held
+    /// across `.await` (clippy's `await_holding_lock`).
+    fn db_lock() -> &'static tokio::sync::Mutex<()> {
+        static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
+
+    /// Connect to the throwaway Postgres named by `TYPE0_TEST_PG`, reset every app table, and hold a
+    /// process-wide lock for the duration of the test. Returns `None` (so the caller early-returns
+    /// and the test is skipped) when `TYPE0_TEST_PG` is unset — keeping `cargo test` green with no DB.
+    async fn test_store() -> Option<(PgStore, tokio::sync::MutexGuard<'static, ()>)> {
+        let url = std::env::var("TYPE0_TEST_PG").ok()?;
+        let guard = db_lock().lock().await;
+        let s = PgStore::connect(&url).await.unwrap();
+        sqlx::raw_sql(
+            "TRUNCATE messages, conversations, contacts, contact_channels, agents, sessions, \
+             teams, team_members, articles, channels, audit_log, problems, problem_contacts, \
+             signals, problem_updates, login_attempts RESTART IDENTITY",
+        )
+        .execute(&s.pool)
+        .await
+        .unwrap();
+        Some((s, guard))
+    }
+
     #[tokio::test]
     async fn conversation_and_message_roundtrip() {
-        let s = SqliteStore::connect("sqlite::memory:").await.unwrap();
+        let Some((s, _guard)) = test_store().await else {
+            return;
+        };
         let c = s
             .create_contact(Some("nurse.jane".into()), Some("Jane".into()), None)
             .await
@@ -3443,7 +1897,9 @@ mod tests {
 
     #[tokio::test]
     async fn audit_roundtrip_and_filter() {
-        let s = SqliteStore::connect("sqlite::memory:").await.unwrap();
+        let Some((s, _guard)) = test_store().await else {
+            return;
+        };
         for (action, entity, id) in [
             ("article.create", "article", "1"),
             ("article.delete", "article", "1"),
@@ -3492,7 +1948,9 @@ mod tests {
 
     #[tokio::test]
     async fn signals_correlate_into_problems_and_attribute() {
-        let s = SqliteStore::connect("sqlite::memory:").await.unwrap();
+        let Some((s, _guard)) = test_store().await else {
+            return;
+        };
         let c = s
             .create_contact(Some("acct_1".into()), None, None)
             .await
@@ -3598,7 +2056,9 @@ mod tests {
 
     #[tokio::test]
     async fn problems_publish_and_updates() {
-        let s = SqliteStore::connect("sqlite::memory:").await.unwrap();
+        let Some((s, _guard)) = test_store().await else {
+            return;
+        };
         let p = s
             .create_problem("p-x", "Errors on /x", "http_error", "/x", "warn", None)
             .await
@@ -3637,7 +2097,9 @@ mod tests {
 
     #[tokio::test]
     async fn messages_since_is_a_cursor() {
-        let s = SqliteStore::connect("sqlite::memory:").await.unwrap();
+        let Some((s, _guard)) = test_store().await else {
+            return;
+        };
         let c = s.create_contact(None, None, None).await.unwrap();
         let conv = s
             .create_conversation(NewConversation {
@@ -3673,7 +2135,9 @@ mod tests {
 
     #[tokio::test]
     async fn session_expiry_and_renewal() {
-        let s = SqliteStore::connect("sqlite::memory:").await.unwrap();
+        let Some((s, _guard)) = test_store().await else {
+            return;
+        };
         // The store never verifies the hash, so a placeholder is fine here.
         let ann = s
             .create_agent("ann@x", "Ann", "phc-placeholder", "agent")
@@ -3704,7 +2168,7 @@ mod tests {
         assert_eq!(s.session_agent("live").await.unwrap().id, ann.id);
 
         // Deactivated agent's session stops resolving.
-        sqlx::query("UPDATE agents SET active = 0 WHERE id = ?")
+        sqlx::query("UPDATE agents SET active = 0 WHERE id = $1")
             .bind(ann.id)
             .execute(&s.pool)
             .await
@@ -3717,7 +2181,9 @@ mod tests {
 
     #[tokio::test]
     async fn article_crud_and_search() {
-        let s = SqliteStore::connect("sqlite::memory:").await.unwrap();
+        let Some((s, _guard)) = test_store().await else {
+            return;
+        };
         let a = s
             .create_article(
                 "reset-password",
@@ -3808,7 +2274,9 @@ mod tests {
 
     #[tokio::test]
     async fn list_includes_contact_and_respects_limit() {
-        let s = SqliteStore::connect("sqlite::memory:").await.unwrap();
+        let Some((s, _guard)) = test_store().await else {
+            return;
+        };
         let c = s
             .create_contact(Some("nurse.jane".into()), Some("Jane".into()), None)
             .await
@@ -3850,7 +2318,9 @@ mod tests {
 
     #[tokio::test]
     async fn metrics_aggregate() {
-        let s = SqliteStore::connect("sqlite::memory:").await.unwrap();
+        let Some((s, _guard)) = test_store().await else {
+            return;
+        };
         let c = s
             .create_contact(Some("jane".into()), Some("Jane".into()), None)
             .await
@@ -3908,7 +2378,9 @@ mod tests {
 
     #[tokio::test]
     async fn timestamps_and_sla() {
-        let s = SqliteStore::connect("sqlite::memory:").await.unwrap();
+        let Some((s, _guard)) = test_store().await else {
+            return;
+        };
         let c = s.create_contact(None, None, None).await.unwrap();
         let conv = s
             .create_conversation(NewConversation {
@@ -4003,7 +2475,9 @@ mod tests {
 
     #[tokio::test]
     async fn channel_crud() {
-        let s = SqliteStore::connect("sqlite::memory:").await.unwrap();
+        let Some((s, _guard)) = test_store().await else {
+            return;
+        };
         let c = s
             .create_channel(&Channel {
                 token: "ch1".into(),
@@ -4073,60 +2547,37 @@ mod tests {
 
     #[tokio::test]
     async fn migrations_apply_once_and_are_idempotent() {
-        // A file-backed DB so a reconnect sees prior migration state.
-        let uniq = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("type0-mig-{}-{uniq}.db", std::process::id()));
-        let url = format!("sqlite://{}", path.display());
-
-        let s1 = SqliteStore::connect(&url).await.unwrap();
+        let Some((s1, _guard)) = test_store().await else {
+            return;
+        };
+        // Every migration, including the login_attempts lockout table (11), is recorded.
+        let expected: Vec<i64> = (1..=11).collect();
         let versions: Vec<i64> =
             sqlx::query_scalar("SELECT version FROM _type0_migrations ORDER BY version")
                 .fetch_all(&s1.pool)
                 .await
                 .unwrap();
-        assert_eq!(
-            versions,
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-            "all migrations recorded"
-        );
+        assert_eq!(versions, expected, "all migrations recorded");
 
         // Reconnecting re-runs the migrator: no error, no duplicate application.
-        let s2 = SqliteStore::connect(&url).await.unwrap();
-        let again: Vec<i64> = sqlx::query_scalar("SELECT version FROM _type0_migrations")
-            .fetch_all(&s2.pool)
-            .await
-            .unwrap();
-        assert_eq!(
-            again,
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-            "migrations are idempotent"
-        );
+        let url = std::env::var("TYPE0_TEST_PG").unwrap();
+        let s2 = PgStore::connect(&url).await.unwrap();
+        let again: Vec<i64> =
+            sqlx::query_scalar("SELECT version FROM _type0_migrations ORDER BY version")
+                .fetch_all(&s2.pool)
+                .await
+                .unwrap();
+        assert_eq!(again, expected, "migrations are idempotent");
         // Schema is actually usable after migration.
         s2.create_contact(None, None, None).await.unwrap();
-
-        drop(s1);
-        drop(s2);
-        let _ = std::fs::remove_file(&path);
     }
 
-    // Runs only when TYPE0_TEST_PG points at a throwaway Postgres; otherwise skipped.
+    // Comprehensive Postgres roundtrip. Runs only when TYPE0_TEST_PG is set; otherwise skipped.
     #[tokio::test]
-    async fn postgres_roundtrip_if_configured() {
-        let Ok(url) = std::env::var("TYPE0_TEST_PG") else {
-            eprintln!("skip postgres test: TYPE0_TEST_PG unset");
+    async fn postgres_roundtrip() {
+        let Some((s, _guard)) = test_store().await else {
             return;
         };
-        let s = PgStore::connect(&url).await.unwrap();
-        let pool = PgPool::connect(&url).await.unwrap();
-        sqlx::raw_sql(
-            "TRUNCATE messages, conversations, contacts, contact_channels, agents, sessions, teams, team_members, articles, channels RESTART IDENTITY",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
 
         let c = s
             .create_contact(Some("nurse.jane".into()), Some("Jane".into()), None)
@@ -4432,5 +2883,55 @@ mod tests {
             s.set_csat(9_999_999, 5, None).await,
             Err(StoreError::NotFound)
         ));
+    }
+
+    // Login-hardening: unknown vs wrong-password are indistinguishable at the store, and the
+    // per-account lockout trips at the policy threshold and clears. Runs only with TYPE0_TEST_PG.
+    #[tokio::test]
+    async fn login_hardening_lockout() {
+        let Some((s, _guard)) = test_store().await else {
+            return;
+        };
+        let hash = type0_auth_hash("corr3ct-horse");
+        s.create_agent("ann@pg.test", "Ann", &hash, "agent")
+            .await
+            .unwrap();
+
+        // (a) An unknown email and a wrong password both fail to authenticate, identically: the
+        //     unknown account is NotFound (verified against a `None` hash), and the known account
+        //     rejects a wrong password against its stored hash. Both are a plain "not authenticated".
+        assert!(matches!(
+            s.agent_auth("nobody@pg.test").await,
+            Err(StoreError::NotFound)
+        ));
+        assert!(!zero_auth::verify_credential("whatever", None));
+        let (_, stored) = s.agent_auth("ann@pg.test").await.unwrap();
+        assert!(!zero_auth::verify_credential("wrong", Some(&stored)));
+        assert!(zero_auth::verify_credential("corr3ct-horse", Some(&stored)));
+
+        // (b) Not locked initially; recording `max_failures` failures trips the lock.
+        let account = "ann@pg.test";
+        assert!(s.login_lockout_status(account).await.unwrap().is_none());
+        let max = zero_auth::lockout::Policy::default().max_failures;
+        for _ in 0..max {
+            s.record_login_failure(account).await.unwrap();
+        }
+        assert!(
+            s.login_lockout_status(account).await.unwrap().is_some(),
+            "account locks after the policy threshold of consecutive failures"
+        );
+
+        // (c) Clearing the failures unlocks the account.
+        s.clear_login_failures(account).await.unwrap();
+        assert!(
+            s.login_lockout_status(account).await.unwrap().is_none(),
+            "clear_login_failures resets the lockout"
+        );
+    }
+
+    /// Argon2id hash via the shared crate (so the lockout test can store a real credential). Kept
+    /// here rather than depending on `type0-auth` to avoid a dev-dependency cycle.
+    fn type0_auth_hash(password: &str) -> String {
+        zero_auth::hash_password(password).unwrap()
     }
 }
