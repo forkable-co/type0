@@ -483,6 +483,7 @@ pub fn router(state: AppState) -> Router {
         .route("/app", get(serve_app_html))
         .route("/app/app.js", get(serve_app_js))
         .route("/app/styles.css", get(serve_app_css))
+        .route("/app/0-tokens.css", get(serve_app_tokens_css))
         // Public status page (no auth) — reads the public status API.
         .route("/status", get(serve_status_html))
         .nest("/api/v1", api)
@@ -515,6 +516,13 @@ async fn serve_app_css() -> impl IntoResponse {
     (
         [(axum::http::header::CONTENT_TYPE, "text/css")],
         include_str!("../web/styles.css"),
+    )
+}
+// Shared @0/tokens design-token contract (vendored from forkable-co/0-ui).
+async fn serve_app_tokens_css() -> impl IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "text/css")],
+        include_str!("../web/0-tokens.css"),
     )
 }
 async fn serve_status_html() -> impl IntoResponse {
