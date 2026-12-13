@@ -1612,7 +1612,7 @@ pub async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
                 match probe {
                     Ok(Ok(_)) => {
                         tracing::info!("semantic search enabled (embeddings: {})", e.name());
-                        state.embedder = Some(Arc::new(e));
+                        state.embedder = Some(e);
                         state.search_status = SearchStatus::semantic();
                     }
                     Ok(Err(err)) => {

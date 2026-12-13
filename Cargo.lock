@@ -2274,6 +2274,7 @@ dependencies = [
  "type0-core",
  "type0-store",
  "uuid",
+ "zero-llm",
 ]
 
 [[package]]
@@ -2660,7 +2661,7 @@ dependencies = [
 [[package]]
 name = "zero-auth"
 version = "0.1.0"
-source = "git+https://github.com/forkable-co/0-libs?rev=fee785a81f4fc206d055e34ea435cca7b89f2865#fee785a81f4fc206d055e34ea435cca7b89f2865"
+source = "git+https://github.com/forkable-co/0-libs?rev=d76a9e8148aef7e72916dbc9126a85a88cc101d9#d76a9e8148aef7e72916dbc9126a85a88cc101d9"
 dependencies = [
  "argon2",
  "password-hash",
@@ -2669,6 +2670,18 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "uuid",
+]
+
+[[package]]
+name = "zero-llm"
+version = "0.1.0"
+source = "git+https://github.com/forkable-co/0-libs?rev=d76a9e8148aef7e72916dbc9126a85a88cc101d9#d76a9e8148aef7e72916dbc9126a85a88cc101d9"
+dependencies = [
+ "async-trait",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
