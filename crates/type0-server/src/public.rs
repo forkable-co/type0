@@ -14,10 +14,10 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use tower_http::cors::{Any, CorsLayer};
 use serde::Deserialize;
 use serde_json::json;
 use std::convert::Infallible;
+use tower_http::cors::{Any, CorsLayer};
 use type0_core::{ContactChannel, MessageType, NewConversation, NewMessage};
 
 pub(crate) fn router() -> Router<AppState> {
