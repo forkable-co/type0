@@ -3,7 +3,7 @@
 // CRUD against /api/v1/articles. Markdown body in a plain textarea (parity with
 // the legacy desk); rendering is the widget's job.
 import { useCallback, useEffect, useState } from "react";
-import { Select } from "@0/ui";
+import { Select } from "@forkable-co/ui";
 import { articles as kbApi } from "./api";
 import type { Article } from "./api";
 import { IconSearch } from "./icons";

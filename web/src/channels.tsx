@@ -2,7 +2,7 @@
 // each channel is a token a product embeds (widget/email) to open conversations
 // into the unified queue, tagged with its product.
 import { useCallback, useEffect, useState } from "react";
-import { Select } from "@0/ui";
+import { Select } from "@forkable-co/ui";
 import { refs, channelsAdmin } from "./api";
 import type { Channel } from "./api";
 

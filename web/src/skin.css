@@ -1,8 +1,8 @@
-/* type0's skin: the shared @0/tokens contract, reskinned to type0's teal
+/* type0's skin: the shared @forkable-co/tokens contract, reskinned to type0's teal
  * identity. Only the brand group + the neutral surfaces are overridden; status,
- * priority, elevation and radius come from @0/tokens. Light + dark, with a
+ * priority, elevation and radius come from @forkable-co/tokens. Light + dark, with a
  * manual [data-theme] override for the in-app theme switcher. */
-@import "@0/tokens/tokens.css";
+@import "@forkable-co/tokens/tokens.css";
 
 :root {
   /* brand — teal */
