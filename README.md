@@ -2,11 +2,10 @@
 
 A lean, sovereign, self-hostable **helpdesk / support tool for the social sector**.
 
-> **Status: private, working.** Core product is built and runs on Postgres: help-center
+> **Status: working.** Core product is built and runs on Postgres: help-center
 > deflection, embeddable help-first widget, multi-product unified agent queue, rule-based routing
 > (P1 detection, least-loaded auto-assign), per-agent auth with hardened sessions, teams, and a
-> Docker/compose deploy. No license yet — all rights reserved until the non-profit / fork model is
-> decided; not yet open source.
+> Docker/compose deploy. Licensed **MPL-2.0**, like the rest of the 0 suite (see `LICENSE`).
 
 ## Why
 
