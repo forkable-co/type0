@@ -1,9 +1,9 @@
 // Overview — the agent-desk metrics surface. Stat tiles for the headline
 // numbers and token-driven breakdown bars for the distributions. Colour is
-// @0/tokens' reserved status/priority palette (always paired with a label) plus
+// @forkable-co/tokens' reserved status/priority palette (always paired with a label) plus
 // the accent for plain magnitude — no invented categorical ramp.
 import { useEffect, useState } from "react";
-import { Select } from "@0/ui";
+import { Select } from "@forkable-co/ui";
 import type { Agent, Channel, Count, IdCount, Metrics } from "./api";
 import { metrics as metricsApi } from "./api";
 

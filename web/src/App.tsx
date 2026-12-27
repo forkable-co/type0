@@ -6,8 +6,8 @@
 // and `product` is derived from the originating channel (a product spans
 // several channel taps), matching the legacy dashboard.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Select } from "@0/ui";
-import type { SelectOption } from "@0/ui";
+import { Select } from "@forkable-co/ui";
+import type { SelectOption } from "@forkable-co/ui";
 import {
   auth,
   refs,

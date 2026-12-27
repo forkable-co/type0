@@ -1,4 +1,11 @@
 // Line icons for the type0 desk. Presentational, inherit currentColor.
+//
+// Shared operations are drawn from the 0-suite kit's action registry so they
+// match every other app (currently: search). type0's desk-specific glyphs
+// (queue, overview, KB, channels, problems, audit, the theme toggle, send)
+// have no cross-app equivalent and stay local, in the same line weight.
+import { actionIcons } from "@forkable-co/ui/icons";
+
 const base = {
   width: 18,
   height: 18,
@@ -41,11 +48,10 @@ export const IconAudit = () => (
     <path d="M9 4h6l5 5v11H4V4zM14 4v5h5M8 14h8M8 17h5" />
   </svg>
 );
+// Shared operation — glyph owned by the kit registry (matches the whole suite).
+const SearchGlyph = actionIcons.search;
 export const IconSearch = () => (
-  <svg {...base} width={15} height={15}>
-    <circle cx="11" cy="11" r="7" />
-    <path d="M21 21l-4.3-4.3" />
-  </svg>
+  <SearchGlyph size={15} strokeWidth={1.7} aria-hidden="true" />
 );
 export const IconSun = () => (
   <svg {...base}>
