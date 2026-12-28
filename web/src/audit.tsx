@@ -3,12 +3,13 @@
 import { useEffect, useState } from "react";
 import { audit as auditApi } from "./api";
 import type { AuditEntry } from "./api";
+import { t } from "./i18n";
 
 function ago(iso?: string): string {
   if (!iso) return "";
-  const t = Date.parse(iso);
-  if (Number.isNaN(t)) return "";
-  const s = Math.max(0, (Date.now() - t) / 1000);
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return "";
+  const s = Math.max(0, (Date.now() - parsed) / 1000);
   if (s < 60) return `${Math.floor(s)}s ago`;
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
@@ -30,14 +31,14 @@ export function Audit() {
     <section className="ov">
       <header className="ov-head">
         <div>
-          <h1 className="ov-title">Audit log</h1>
-          <p className="ov-sub">Every change, who made it, and when</p>
+          <h1 className="ov-title">{t("Audit log")}</h1>
+          <p className="ov-sub">{t("Every change, who made it, and when")}</p>
         </div>
       </header>
       {loading ? (
-        <div className="empty">Loading…</div>
+        <div className="empty">{t("Loading…")}</div>
       ) : list.length === 0 ? (
-        <div className="empty">No activity recorded yet.</div>
+        <div className="empty">{t("No activity recorded yet.")}</div>
       ) : (
         <div className="audit">
           {list.map((e) => (

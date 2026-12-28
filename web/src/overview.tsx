@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { Select } from "@forkable-co/ui";
 import type { Agent, Channel, Count, IdCount, Metrics } from "./api";
 import { metrics as metricsApi } from "./api";
+import { t } from "./i18n";
 
 const WINDOW_OPTS = [
   { value: "7", label: "Last 7 days" },
@@ -63,7 +64,7 @@ function Breakdown({
   return (
     <div className="card">
       <h3 className="card-title">{title}</h3>
-      {rows.length === 0 && <div className="muted-sm">No data in this window.</div>}
+      {rows.length === 0 && <div className="muted-sm">{t("No data in this window.")}</div>}
       {rows.map((r) => (
         <div key={r.key} className="bk">
           <div className="bk-row">
@@ -102,7 +103,10 @@ export function Overview({
   }, [days]);
 
   const csat = m?.csat_avg != null ? `${m.csat_avg.toFixed(1)}/5` : "—";
-  const csatSub = m && m.csat_count > 0 ? `${m.csat_satisfied}/${m.csat_count} satisfied` : "no ratings";
+  const csatSub =
+    m && m.csat_count > 0
+      ? t("{satisfied}/{count} satisfied", { satisfied: m.csat_satisfied, count: m.csat_count })
+      : t("no ratings");
   const slaResp = m?.sla_response_breached;
   const agentWorkload: IdCount[] = m?.open_per_agent ?? [];
   const maxWork = agentWorkload.reduce((s, a) => Math.max(s, a.count), 0) || 1;
@@ -113,26 +117,31 @@ export function Overview({
     <section className="ov">
       <header className="ov-head">
         <div>
-          <h1 className="ov-title">Overview</h1>
-          <p className="ov-sub">Queue health and response performance</p>
+          <h1 className="ov-title">{t("Overview")}</h1>
+          <p className="ov-sub">{t("Queue health and response performance")}</p>
         </div>
-        <Select value={days} onChange={setDays} options={WINDOW_OPTS} ariaLabel="Time window" />
+        <Select
+          value={days}
+          onChange={setDays}
+          options={WINDOW_OPTS.map((o) => ({ ...o, label: t(o.label) }))}
+          ariaLabel={t("Time window")}
+        />
       </header>
 
       {loading && !m ? (
-        <div className="empty">Loading metrics…</div>
+        <div className="empty">{t("Loading metrics…")}</div>
       ) : m ? (
         <div className="ov-body">
           <div className="tiles">
-            <Tile label="Open now" value={String(m.open)} />
-            <Tile label={`Created · ${m.window_days}d`} value={String(m.created)} />
-            <Tile label={`Resolved · ${m.window_days}d`} value={String(m.resolved)} />
-            <Tile label="Avg first response" value={fmtDur(m.avg_first_response_secs)} />
-            <Tile label="Avg resolution" value={fmtDur(m.avg_resolution_secs)} />
-            <Tile label="CSAT" value={csat} sub={csatSub} />
+            <Tile label={t("Open now")} value={String(m.open)} />
+            <Tile label={t("Created · {days}d", { days: m.window_days })} value={String(m.created)} />
+            <Tile label={t("Resolved · {days}d", { days: m.window_days })} value={String(m.resolved)} />
+            <Tile label={t("Avg first response")} value={fmtDur(m.avg_first_response_secs)} />
+            <Tile label={t("Avg resolution")} value={fmtDur(m.avg_resolution_secs)} />
+            <Tile label={t("CSAT")} value={csat} sub={csatSub} />
             {slaResp != null && (
               <Tile
-                label="SLA response breached"
+                label={t("SLA response breached")}
                 value={String(slaResp)}
                 tone={slaResp > 0 ? "danger" : "ok"}
               />
@@ -140,19 +149,19 @@ export function Overview({
           </div>
 
           <div className="ov-grid">
-            <Breakdown title="By status" rows={m.by_status} colorOf={(k) => STATUS_COLOR[k] ?? "var(--faint)"} />
-            <Breakdown title="By priority" rows={m.by_priority} colorOf={(k) => PRIO_COLOR[k] ?? "var(--faint)"} />
+            <Breakdown title={t("By status")} rows={m.by_status} colorOf={(k) => STATUS_COLOR[k] ?? "var(--faint)"} />
+            <Breakdown title={t("By priority")} rows={m.by_priority} colorOf={(k) => PRIO_COLOR[k] ?? "var(--faint)"} />
             <Breakdown
-              title="By product"
+              title={t("By product")}
               rows={channelRows.map((c) => ({ key: productOf(c.key), count: c.count }))}
               colorOf={() => "var(--accent)"}
             />
 
             <div className="card">
-              <h3 className="card-title">Open per agent</h3>
-              {agentWorkload.length === 0 && <div className="muted-sm">Nothing assigned.</div>}
+              <h3 className="card-title">{t("Open per agent")}</h3>
+              {agentWorkload.length === 0 && <div className="muted-sm">{t("Nothing assigned.")}</div>}
               {agentWorkload.map((a, i) => {
-                const name = a.id != null ? agents[a.id]?.name ?? `#${a.id}` : "Unassigned";
+                const name = a.id != null ? agents[a.id]?.name ?? `#${a.id}` : t("Unassigned");
                 return (
                   <div key={i} className="bk">
                     <div className="bk-row">
@@ -171,22 +180,22 @@ export function Overview({
             </div>
 
             <div className="card">
-              <h3 className="card-title">Messages · {m.window_days}d</h3>
+              <h3 className="card-title">{t("Messages · {days}d", { days: m.window_days })}</h3>
               <div className="msg-split">
                 <div className="msg-stat">
                   <span className="msg-num">{m.messages_incoming}</span>
-                  <span className="msg-lbl">Incoming</span>
+                  <span className="msg-lbl">{t("Incoming")}</span>
                 </div>
                 <div className="msg-stat">
                   <span className="msg-num">{m.messages_outgoing}</span>
-                  <span className="msg-lbl">Outgoing</span>
+                  <span className="msg-lbl">{t("Outgoing")}</span>
                 </div>
               </div>
             </div>
           </div>
         </div>
       ) : (
-        <div className="empty">Couldn't load metrics.</div>
+        <div className="empty">{t("Couldn't load metrics.")}</div>
       )}
     </section>
   );

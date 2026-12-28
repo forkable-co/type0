@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Select } from "@forkable-co/ui";
 import { refs, channelsAdmin } from "./api";
 import type { Channel } from "./api";
+import { t } from "./i18n";
 
 type Form = {
   token: string;
@@ -66,7 +67,7 @@ export function Channels() {
 
   const save = async () => {
     if (form.isNew && !form.token.trim()) {
-      setErr("A token is required.");
+      setErr(t("A token is required."));
       return;
     }
     setSaving(true);
@@ -86,7 +87,7 @@ export function Channels() {
       setForm((f) => ({ ...f, isNew: false, hmac_secret: "" }));
       loadList();
     } else {
-      setErr(r.status === 409 ? "That token already exists." : "Couldn't save the channel.");
+      setErr(r.status === 409 ? t("That token already exists.") : t("Couldn't save the channel."));
     }
   };
 
@@ -108,16 +109,16 @@ export function Channels() {
       <section className="list">
         <header className="list-head">
           <div className="list-title-row">
-            <h1 className="list-title">Channels</h1>
+            <h1 className="list-title">{t("Channels")}</h1>
             <button className="btn btn--primary btn--sm" onClick={newChannel}>
-              + New
+              {t("+ New")}
             </button>
           </div>
-          <p className="list-hint">Intake taps — one per product surface.</p>
+          <p className="list-hint">{t("Intake taps — one per product surface.")}</p>
         </header>
         <div className="list-scroll">
-          {loading && list.length === 0 && <div className="empty">Loading…</div>}
-          {!loading && list.length === 0 && <div className="empty">No channels yet.</div>}
+          {loading && list.length === 0 && <div className="empty">{t("Loading…")}</div>}
+          {!loading && list.length === 0 && <div className="empty">{t("No channels yet.")}</div>}
           {list.map((c) => (
             <button
               key={c.token}
@@ -132,7 +133,7 @@ export function Channels() {
                 <span className="row-meta">
                   {c.product && <span className="chip chip--status">{c.product}</span>}
                   <span className="chip chip--draft">{c.kind ?? "web"}</span>
-                  {c.identity_required && <span className="chip chip--draft">Identity</span>}
+                  {c.identity_required && <span className="chip chip--draft">{t("Identity")}</span>}
                 </span>
               </span>
             </button>
@@ -146,24 +147,24 @@ export function Channels() {
             <div className="kb-ed-head">
               <input
                 className="kb-title-input"
-                placeholder="Channel label"
+                placeholder={t("Channel label")}
                 value={form.label}
                 onChange={(e) => setForm((f) => ({ ...f, label: e.target.value }))}
               />
               <div className="kb-ed-actions">
                 {!form.isNew && (
                   <button className={`btn btn--ghost${confirmDel ? " btn--danger" : ""}`} onClick={del}>
-                    {confirmDel ? "Confirm delete" : "Delete"}
+                    {confirmDel ? t("Confirm delete") : t("Delete")}
                   </button>
                 )}
                 <button className="btn btn--primary" onClick={save} disabled={saving}>
-                  {saving ? "Saving…" : "Save"}
+                  {saving ? t("Saving…") : t("Save")}
                 </button>
               </div>
             </div>
             <div className="kb-meta">
               <label className="kb-field">
-                <span>Token {form.isNew ? "" : "(immutable)"}</span>
+                <span>{form.isNew ? t("Token") : t("Token (immutable)")}</span>
                 <input
                   value={form.token}
                   placeholder="ch_acme_web"
@@ -172,54 +173,54 @@ export function Channels() {
                 />
               </label>
               <label className="kb-field">
-                <span>Product</span>
+                <span>{t("Product")}</span>
                 <input
                   value={form.product}
-                  placeholder="e.g. Billing"
+                  placeholder={t("e.g. Billing")}
                   onChange={(e) => setForm((f) => ({ ...f, product: e.target.value }))}
                 />
               </label>
               <label className="kb-field">
-                <span>Kind</span>
+                <span>{t("Kind")}</span>
                 <Select
                   value={form.kind}
                   onChange={(v) => setForm((f) => ({ ...f, kind: v }))}
                   options={[
-                    { value: "web", label: "Web (widget)" },
-                    { value: "email", label: "Email" },
+                    { value: "web", label: t("Web (widget)") },
+                    { value: "email", label: t("Email") },
                   ]}
-                  ariaLabel="Kind"
+                  ariaLabel={t("Kind")}
                 />
               </label>
               <label className="kb-field">
-                <span>Identity</span>
+                <span>{t("Identity")}</span>
                 <Select
                   value={form.identity_required ? "yes" : "no"}
                   onChange={(v) => setForm((f) => ({ ...f, identity_required: v === "yes" }))}
                   options={[
-                    { value: "no", label: "Not required" },
-                    { value: "yes", label: "Verified only" },
+                    { value: "no", label: t("Not required") },
+                    { value: "yes", label: t("Verified only") },
                   ]}
-                  ariaLabel="Identity required"
+                  ariaLabel={t("Identity required")}
                 />
               </label>
               <label className="kb-field">
-                <span>HMAC secret {form.isNew ? "" : "(leave blank to keep)"}</span>
+                <span>{form.isNew ? t("HMAC secret") : t("HMAC secret (leave blank to keep)")}</span>
                 <input
                   value={form.hmac_secret}
-                  placeholder="optional"
+                  placeholder={t("optional")}
                   onChange={(e) => setForm((f) => ({ ...f, hmac_secret: e.target.value }))}
                 />
               </label>
             </div>
             {err && <div className="ed-error">{err}</div>}
             <div className="ed-note">
-              Embed this tap with its token; conversations it opens are tagged{" "}
-              <b>{form.product || "(no product)"}</b> in the queue.
+              {t("Embed this tap with its token; conversations it opens are tagged")}{" "}
+              <b>{form.product || t("(no product)")}</b> {t("in the queue.")}
             </div>
           </>
         ) : (
-          <div className="thread-empty">Select a channel, or create a new one.</div>
+          <div className="thread-empty">{t("Select a channel, or create a new one.")}</div>
         )}
       </section>
     </div>

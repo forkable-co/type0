@@ -4,4 +4,5 @@ node_modules/
 # with no frontend build; `pnpm build` populates it for real serving.
 dist/*
 !dist/.gitkeep
+src/i18n/generated
 *.log

@@ -7,6 +7,7 @@ import { Select } from "@forkable-co/ui";
 import { articles as kbApi } from "./api";
 import type { Article } from "./api";
 import { IconSearch } from "./icons";
+import { t } from "./i18n";
 
 type Form = {
   id?: number;
@@ -38,8 +39,8 @@ export function KB() {
   }, [q, drafts]);
 
   useEffect(() => {
-    const t = setTimeout(loadList, q ? 200 : 0);
-    return () => clearTimeout(t);
+    const timer = setTimeout(loadList, q ? 200 : 0);
+    return () => clearTimeout(timer);
   }, [loadList, q]);
 
   const open = (a: Article) => {
@@ -100,23 +101,23 @@ export function KB() {
       <section className="list">
         <header className="list-head">
           <div className="list-title-row">
-            <h1 className="list-title">Knowledge</h1>
+            <h1 className="list-title">{t("Knowledge")}</h1>
             <button className="btn btn--primary btn--sm" onClick={newArticle}>
-              + New
+              {t("+ New")}
             </button>
           </div>
           <div className="search kb-search">
             <IconSearch />
-            <input placeholder="Search articles…" value={q} onChange={(e) => setQ(e.target.value)} />
+            <input placeholder={t("Search articles…")} value={q} onChange={(e) => setQ(e.target.value)} />
           </div>
           <label className="kb-drafts">
             <input type="checkbox" checked={drafts} onChange={(e) => setDrafts(e.target.checked)} />
-            Include drafts
+            {t("Include drafts")}
           </label>
         </header>
         <div className="list-scroll">
-          {loading && list.length === 0 && <div className="empty">Loading…</div>}
-          {!loading && list.length === 0 && <div className="empty">No articles yet.</div>}
+          {loading && list.length === 0 && <div className="empty">{t("Loading…")}</div>}
+          {!loading && list.length === 0 && <div className="empty">{t("No articles yet.")}</div>}
           {list.map((a) => (
             <button
               key={a.id}
@@ -125,13 +126,13 @@ export function KB() {
             >
               <span className="row-main">
                 <span className="row-top">
-                  <span className="row-title">{a.title || "(untitled)"}</span>
+                  <span className="row-title">{a.title || t("(untitled)")}</span>
                 </span>
                 <span className="row-meta">
                   <span className={`chip ${a.published ? "chip--status" : "chip--draft"}`}>
-                    {a.published ? "Published" : "Draft"}
+                    {a.published ? t("Published") : t("Draft")}
                   </span>
-                  {a.visibility === "internal" && <span className="chip chip--draft">Internal</span>}
+                  {a.visibility === "internal" && <span className="chip chip--draft">{t("Internal")}</span>}
                   {a.category && <span className="row-prod">{a.category}</span>}
                 </span>
               </span>
@@ -147,64 +148,64 @@ export function KB() {
             <div className="kb-ed-head">
               <input
                 className="kb-title-input"
-                placeholder="Article title"
+                placeholder={t("Article title")}
                 value={form.title}
                 onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
               />
               <div className="kb-ed-actions">
                 {form.id && (
                   <button className={`btn btn--ghost${confirmDel ? " btn--danger" : ""}`} onClick={del}>
-                    {confirmDel ? "Confirm delete" : "Delete"}
+                    {confirmDel ? t("Confirm delete") : t("Delete")}
                   </button>
                 )}
                 <button className="btn btn--primary" onClick={save} disabled={saving || !form.title.trim()}>
-                  {saving ? "Saving…" : "Save"}
+                  {saving ? t("Saving…") : t("Save")}
                 </button>
               </div>
             </div>
             <div className="kb-meta">
               <label className="kb-field">
-                <span>Category</span>
+                <span>{t("Category")}</span>
                 <input
                   value={form.category}
-                  placeholder="e.g. Billing"
+                  placeholder={t("e.g. Billing")}
                   onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))}
                 />
               </label>
               <label className="kb-field">
-                <span>Visibility</span>
+                <span>{t("Visibility")}</span>
                 <Select
                   value={form.visibility}
                   onChange={(v) => setForm((f) => ({ ...f, visibility: v as "public" | "internal" }))}
                   options={[
-                    { value: "public", label: "Public (widget)" },
-                    { value: "internal", label: "Internal (agents)" },
+                    { value: "public", label: t("Public (widget)") },
+                    { value: "internal", label: t("Internal (agents)") },
                   ]}
-                  ariaLabel="Visibility"
+                  ariaLabel={t("Visibility")}
                 />
               </label>
               <label className="kb-field">
-                <span>Status</span>
+                <span>{t("Status")}</span>
                 <Select
                   value={form.published ? "published" : "draft"}
                   onChange={(v) => setForm((f) => ({ ...f, published: v === "published" }))}
                   options={[
-                    { value: "draft", label: "Draft", dot: "var(--faint)" },
-                    { value: "published", label: "Published", dot: "var(--status-done)" },
+                    { value: "draft", label: t("Draft"), dot: "var(--faint)" },
+                    { value: "published", label: t("Published"), dot: "var(--status-done)" },
                   ]}
-                  ariaLabel="Status"
+                  ariaLabel={t("Status")}
                 />
               </label>
             </div>
             <textarea
               className="kb-body"
-              placeholder="Write the article in Markdown…"
+              placeholder={t("Write the article in Markdown…")}
               value={form.body}
               onChange={(e) => setForm((f) => ({ ...f, body: e.target.value }))}
             />
           </>
         ) : (
-          <div className="thread-empty">Select an article, or create a new one.</div>
+          <div className="thread-empty">{t("Select an article, or create a new one.")}</div>
         )}
       </section>
     </div>

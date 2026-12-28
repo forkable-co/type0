@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@0/i18n':
+        specifier: github:forkable-co/0-ui#b1ada7e8869ecf52ce4093a76c2c4228245f2e47&path:packages/i18n
+        version: https://codeload.github.com/forkable-co/0-ui/tar.gz/b1ada7e8869ecf52ce4093a76c2c4228245f2e47#path:packages/i18n
       '@forkable-co/tokens':
         specifier: ^0.3.1
         version: 0.3.1
@@ -38,6 +41,10 @@ importers:
         version: 8.4.2
 
 packages:
+
+  '@0/i18n@https://codeload.github.com/forkable-co/0-ui/tar.gz/b1ada7e8869ecf52ce4093a76c2c4228245f2e47#path:packages/i18n':
+    resolution: {path: packages/i18n, tarball: https://codeload.github.com/forkable-co/0-ui/tar.gz/b1ada7e8869ecf52ce4093a76c2c4228245f2e47}
+    version: 0.1.0
 
   '@babel/runtime@8.1.7':
     resolution: {integrity: sha512-x2lJOXFMNXl0gCy5Z94LBiqmnU/k4TavXkM1Qg9J73q+2il/uX2QBANgTN1mN5RwoonWeS+RmwjO5FaTSe3Sfw==}
@@ -433,6 +440,8 @@ packages:
         optional: true
 
 snapshots:
+
+  '@0/i18n@https://codeload.github.com/forkable-co/0-ui/tar.gz/b1ada7e8869ecf52ce4093a76c2c4228245f2e47#path:packages/i18n': {}
 
   '@babel/runtime@8.1.7': {}
 
