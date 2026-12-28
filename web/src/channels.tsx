@@ -167,7 +167,7 @@ export function Channels() {
                 <span>{form.isNew ? t("Token") : t("Token (immutable)")}</span>
                 <input
                   value={form.token}
-                  placeholder="ch_acme_web"
+                  placeholder={t("ch_acme_web")}
                   disabled={!form.isNew}
                   onChange={(e) => setForm((f) => ({ ...f, token: e.target.value }))}
                 />

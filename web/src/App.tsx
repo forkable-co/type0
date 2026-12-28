@@ -187,7 +187,7 @@ function Login({ onSignedIn }: { onSignedIn: (a: Agent | null) => void }) {
     <div className="login">
       <form className="login-card" onSubmit={submit}>
         <div className="brand brand--lg">
-          type0<span className="brand-dot">.</span>
+          type0<span className="brand-dot">.</span> {/* i18n-ignore: brand wordmark */}
         </div>
         <p className="login-sub">{t("Sign in to the agent desk")}</p>
         <label className="field">
@@ -195,7 +195,7 @@ function Login({ onSignedIn }: { onSignedIn: (a: Agent | null) => void }) {
           <input
             type="email"
             autoComplete="username"
-            placeholder="you@company.com"
+            placeholder={t("you@company.com")}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
           />
@@ -351,7 +351,7 @@ function Desk({ me, onSignOut }: { me: Agent | null; onSignOut: () => void }) {
       {/* Nav rail */}
       <nav className="rail">
         <div className="rail-brand">
-          type0<span className="brand-dot">.</span>
+          type0<span className="brand-dot">.</span> {/* i18n-ignore: brand wordmark */}
         </div>
         <div className="rail-nav">
           {NAV.map(({ key, label, Icon }) => (
