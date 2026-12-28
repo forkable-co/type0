@@ -1,7 +1,17 @@
 name: CI
+
+# A `changes` job detects which parts of the tree a PR/push touched, so the heavy
+# backend tier doesn't run for a web-only change and vice versa.
+#
+# backend: clippy (-D warnings), unit tests, and the RLS integration tier against
+# a Postgres service.
+# web: the SPA build (`pnpm build` = i18n-build + i18n-lint gate + tsc + vite) via
+# web-ci, so the i18n-lint gate (standards: Time & i18n) runs on every web change.
+
 on:
   push: { branches: [main] }
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 # A newer push to a PR branch cancels its older, now-stale run (the saving on
 # active branches); every push to main keeps its own run_id group so main builds
 # always run to completion for the record.
@@ -9,8 +19,35 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+  pull-requests: read
+
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      web: ${{ steps.filter.outputs.web }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            rust:
+              - '**/Cargo.toml'
+              - '**/Cargo.lock'
+              - 'crates/**'
+              - 'db/**'
+              - '.github/workflows/ci.yml'
+            web:
+              - 'web/**'
+              - '.github/workflows/ci.yml'
+
   backend:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     uses: forkable-co/0-common-actions/.github/workflows/rust-ci.yml@main
     with:
       db_user: type0
@@ -19,3 +56,10 @@ jobs:
       database_url: "postgres://type0:type0@localhost:5432/type0"
       role_setup_sql: ""
       integration: true
+
+  web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    uses: forkable-co/0-common-actions/.github/workflows/web-ci.yml@main
+    with:
+      build_script: build

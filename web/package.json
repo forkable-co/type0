@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "node scripts/i18n-build.mjs && vite",
-    "build": "node scripts/i18n-build.mjs && tsc --noEmit && vite build",
+    "build": "node scripts/i18n-build.mjs && node scripts/i18n-lint.mjs && tsc --noEmit && vite build",
     "typecheck": "node scripts/i18n-build.mjs && node scripts/i18n-lint.mjs && tsc --noEmit",
     "i18n:lint": "node scripts/i18n-lint.mjs",
     "i18n": "node scripts/i18n-build.mjs",
