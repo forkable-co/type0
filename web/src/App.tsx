@@ -5,6 +5,10 @@
 // Data model note: conversations have no subject — the title is the contact,
 // and `product` is derived from the originating channel (a product spans
 // several channel taps), matching the legacy dashboard.
+//
+// i18n: user-facing strings go through t(). The label fields on the module-level
+// NAV/PRIO_META/STATUS_META/*_OPTS tables are English *keys*, translated at the
+// render site (the LocaleProvider remounts on locale change, so t() re-runs).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Select } from "@forkable-co/ui";
 import type { SelectOption } from "@forkable-co/ui";
@@ -34,6 +38,7 @@ import { KB } from "./kb";
 import { Channels } from "./channels";
 import { Problems } from "./problems";
 import { Audit } from "./audit";
+import { t } from "./i18n";
 
 type NavKey = "queue" | "overview" | "kb" | "channels" | "problems" | "audit";
 const NAV: { key: NavKey; label: string; Icon: () => React.ReactElement }[] = [
@@ -74,14 +79,18 @@ const PRIO_OPTS: SelectOption[] = [
   { value: "low", label: "Low", dot: "var(--prio-low)" },
 ];
 
+/** Options with their English `label` keys translated for display. */
+const tOpts = (opts: SelectOption[]): SelectOption[] =>
+  opts.map((o) => ({ ...o, label: typeof o.label === "string" ? t(o.label) : o.label }));
+
 const contactName = (c: Conversation) =>
-  c.contact?.name || c.contact?.identifier || c.contact?.email || "Contact";
+  c.contact?.name || c.contact?.identifier || c.contact?.email || t("Contact");
 
 function ago(iso?: string): string {
   if (!iso) return "";
-  const t = Date.parse(iso);
-  if (Number.isNaN(t)) return "";
-  const s = Math.max(0, (Date.now() - t) / 1000);
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return "";
+  const s = Math.max(0, (Date.now() - parsed) / 1000);
   if (s < 60) return `${Math.floor(s)}s`;
   if (s < 3600) return `${Math.floor(s / 60)}m`;
   if (s < 86400) return `${Math.floor(s / 3600)}h`;
@@ -129,7 +138,7 @@ export function App() {
     };
   }, []);
 
-  if (checking) return <div className="boot">Loading…</div>;
+  if (checking) return <div className="boot">{t("Loading…")}</div>;
   if (!authed)
     return (
       <Login
@@ -168,7 +177,9 @@ function Login({ onSignedIn }: { onSignedIn: (a: Agent | null) => void }) {
       setToken(r.data.token);
       onSignedIn(r.data.agent ?? null);
     } else {
-      setError(r.status === 0 ? "Can't reach the server." : "Invalid email or password.");
+      setError(
+        r.status === 0 ? t("Can't reach the server.") : t("Invalid email or password."),
+      );
     }
   };
 
@@ -178,9 +189,9 @@ function Login({ onSignedIn }: { onSignedIn: (a: Agent | null) => void }) {
         <div className="brand brand--lg">
           type0<span className="brand-dot">.</span>
         </div>
-        <p className="login-sub">Sign in to the agent desk</p>
+        <p className="login-sub">{t("Sign in to the agent desk")}</p>
         <label className="field">
-          <span>Email</span>
+          <span>{t("Email")}</span>
           <input
             type="email"
             autoComplete="username"
@@ -190,7 +201,7 @@ function Login({ onSignedIn }: { onSignedIn: (a: Agent | null) => void }) {
           />
         </label>
         <label className="field">
-          <span>Password</span>
+          <span>{t("Password")}</span>
           <input
             type="password"
             autoComplete="current-password"
@@ -201,7 +212,7 @@ function Login({ onSignedIn }: { onSignedIn: (a: Agent | null) => void }) {
         </label>
         {error && <div className="login-error">{error}</div>}
         <button type="submit" className="btn btn--primary btn--block" disabled={busy}>
-          {busy ? "Signing in…" : "Sign in"}
+          {busy ? t("Signing in…") : t("Sign in")}
         </button>
       </form>
     </div>
@@ -305,7 +316,10 @@ function Desk({ me, onSignOut }: { me: Agent | null; onSignOut: () => void }) {
   const sel = head ?? visible.find((c) => c.id === selId) ?? null;
   const productOpts: SelectOption[] = useMemo(() => {
     const prods = [...new Set(channels.map((c) => c.product).filter(Boolean) as string[])];
-    return [{ value: "all", label: "All products" }, ...prods.map((p) => ({ value: p, label: p }))];
+    return [
+      { value: "all", label: t("All products") },
+      ...prods.map((p) => ({ value: p, label: p })),
+    ];
   }, [channels]);
 
   const send = async () => {
@@ -347,7 +361,7 @@ function Desk({ me, onSignOut }: { me: Agent | null; onSignOut: () => void }) {
               onClick={() => setNav(key)}
             >
               <Icon />
-              <span>{label}</span>
+              <span>{t(label)}</span>
               {key === "queue" && visible.length > 0 && (
                 <span className="rail-count">{visible.length}</span>
               )}
@@ -358,15 +372,15 @@ function Desk({ me, onSignOut }: { me: Agent | null; onSignOut: () => void }) {
           <button className="rail-user">
             <span className="avatar">{(me?.name ?? "?").slice(0, 1).toUpperCase()}</span>
             <span className="rail-user-meta">
-              <span className="rail-user-name">{me?.name ?? "Service token"}</span>
-              <span className="rail-user-sub">{me?.role ?? "agent"}</span>
+              <span className="rail-user-name">{me?.name ?? t("Service token")}</span>
+              <span className="rail-user-sub">{me?.role ?? t("agent")}</span>
             </span>
           </button>
           <div className="rail-actions">
-            <button className="icon-btn" onClick={toggle} aria-label="Toggle theme">
+            <button className="icon-btn" onClick={toggle} aria-label={t("Toggle theme")}>
               {theme === "dark" ? <IconSun /> : <IconMoon />}
             </button>
-            <button className="icon-btn" onClick={onSignOut} aria-label="Sign out">
+            <button className="icon-btn" onClick={onSignOut} aria-label={t("Sign out")}>
               ⎋
             </button>
           </div>
@@ -379,22 +393,22 @@ function Desk({ me, onSignOut }: { me: Agent | null; onSignOut: () => void }) {
           <section className="list">
             <header className="list-head">
               <div className="list-title-row">
-                <h1 className="list-title">Queue</h1>
-                <span className="list-sub">{openCount} open</span>
+                <h1 className="list-title">{t("Queue")}</h1>
+                <span className="list-sub">{t("{count} open", { count: openCount })}</span>
                 <div className="search">
                   <IconSearch />
-                  <input placeholder="Search…" />
+                  <input placeholder={t("Search…")} />
                 </div>
               </div>
               <div className="filters">
-                <Select value={filters.product} onChange={(v) => setFilters((f) => ({ ...f, product: v }))} options={productOpts} variant="ghost" ariaLabel="Product" />
-                <Select value={filters.status} onChange={(v) => setFilters((f) => ({ ...f, status: v }))} options={STATUS_OPTS} variant="ghost" ariaLabel="Status" />
-                <Select value={filters.priority} onChange={(v) => setFilters((f) => ({ ...f, priority: v }))} options={PRIO_OPTS} variant="ghost" ariaLabel="Priority" />
+                <Select value={filters.product} onChange={(v) => setFilters((f) => ({ ...f, product: v }))} options={productOpts} variant="ghost" ariaLabel={t("Product")} />
+                <Select value={filters.status} onChange={(v) => setFilters((f) => ({ ...f, status: v }))} options={tOpts(STATUS_OPTS)} variant="ghost" ariaLabel={t("Status")} />
+                <Select value={filters.priority} onChange={(v) => setFilters((f) => ({ ...f, priority: v }))} options={tOpts(PRIO_OPTS)} variant="ghost" ariaLabel={t("Priority")} />
               </div>
             </header>
             <div className="list-scroll">
-              {loadingList && visible.length === 0 && <div className="empty">Loading conversations…</div>}
-              {!loadingList && visible.length === 0 && <div className="empty">No conversations match these filters.</div>}
+              {loadingList && visible.length === 0 && <div className="empty">{t("Loading conversations…")}</div>}
+              {!loadingList && visible.length === 0 && <div className="empty">{t("No conversations match these filters.")}</div>}
               {visible.map((c) => {
                 const pm = PRIO_META[c.priority] ?? PRIO_META.none;
                 return (
@@ -415,11 +429,11 @@ function Desk({ me, onSignOut }: { me: Agent | null; onSignOut: () => void }) {
                       <span className="row-meta">
                         {c.priority !== "none" && (
                           <span className="chip chip--prio" style={{ "--c": pm.color } as React.CSSProperties}>
-                            {pm.label}
+                            {t(pm.label)}
                           </span>
                         )}
                         <span className="chip chip--status">
-                          {STATUS_META[c.status].glyph} {STATUS_META[c.status].label}
+                          {STATUS_META[c.status].glyph} {t(STATUS_META[c.status].label)}
                         </span>
                         {c.assignee_id != null && agents[c.assignee_id] && (
                           <span className="row-prod">@{agents[c.assignee_id].name}</span>
@@ -442,11 +456,11 @@ function Desk({ me, onSignOut }: { me: Agent | null; onSignOut: () => void }) {
                     <div className="thread-meta">
                       {sel.priority !== "none" && (
                         <span className="chip chip--prio" style={{ "--c": (PRIO_META[sel.priority] ?? PRIO_META.none).color } as React.CSSProperties}>
-                          {(PRIO_META[sel.priority] ?? PRIO_META.none).label}
+                          {t((PRIO_META[sel.priority] ?? PRIO_META.none).label)}
                         </span>
                       )}
                       <span className="chip chip--status">
-                        {STATUS_META[sel.status].glyph} {STATUS_META[sel.status].label}
+                        {STATUS_META[sel.status].glyph} {t(STATUS_META[sel.status].label)}
                       </span>
                       <span className="thread-prod">{productOf(sel.channel)} · #{sel.id}</span>
                       {sel.assignee_id != null && agents[sel.assignee_id] && (
@@ -457,16 +471,16 @@ function Desk({ me, onSignOut }: { me: Agent | null; onSignOut: () => void }) {
                   <div className="thread-actions">
                     {me && sel.assignee_id !== me.id && (
                       <button className="btn btn--ghost" onClick={() => patchSel({ assignee_id: me.id })}>
-                        Assign me
+                        {t("Assign me")}
                       </button>
                     )}
                     {sel.status !== "resolved" ? (
                       <button className="btn btn--ghost" onClick={() => patchSel({ status: "resolved" })}>
-                        Resolve
+                        {t("Resolve")}
                       </button>
                     ) : (
                       <button className="btn btn--ghost" onClick={() => patchSel({ status: "open" })}>
-                        Reopen
+                        {t("Reopen")}
                       </button>
                     )}
                   </div>
@@ -482,7 +496,7 @@ function Desk({ me, onSignOut }: { me: Agent | null; onSignOut: () => void }) {
                       <div key={m.id} className={`bubble-row bubble-row--${m.type === "outgoing" ? "out" : "in"}`}>
                         <div className={`bubble bubble--${m.type === "outgoing" ? "out" : "in"}`}>
                           <div className="bubble-who">
-                            {m.type === "outgoing" ? me?.name ?? "Agent" : contactName(sel)}
+                            {m.type === "outgoing" ? me?.name ?? t("Agent") : contactName(sel)}
                             <span className="bubble-ago"> · {ago(m.created_at)}</span>
                           </div>
                           <div className="bubble-text">{m.content}</div>
@@ -498,16 +512,16 @@ function Desk({ me, onSignOut }: { me: Agent | null; onSignOut: () => void }) {
                     <Select
                       value={sel.team_id != null ? String(sel.team_id) : ""}
                       onChange={(v) => patchSel({ team_id: v ? Number(v) : null })}
-                      options={[{ value: "", label: "Unrouted" }, ...teams.map((t) => ({ value: String(t.id), label: t.name }))]}
-                      ariaLabel="Route to team"
+                      options={[{ value: "", label: t("Unrouted") }, ...teams.map((tm) => ({ value: String(tm.id), label: tm.name }))]}
+                      ariaLabel={t("Route to team")}
                     />
                     <span className="composer-hint">
-                      {sel.contact?.name ? `Reply to ${sel.contact.name}` : "Reply"}
+                      {sel.contact?.name ? t("Reply to {name}", { name: sel.contact.name }) : t("Reply")}
                     </span>
                   </div>
                   <div className="composer-input">
                     <textarea
-                      placeholder="Write a reply…  (⌘/Ctrl + Enter to send)"
+                      placeholder={t("Write a reply…  (⌘/Ctrl + Enter to send)")}
                       rows={3}
                       value={reply}
                       onChange={(e) => setReply(e.target.value)}
@@ -516,13 +530,13 @@ function Desk({ me, onSignOut }: { me: Agent | null; onSignOut: () => void }) {
                       }}
                     />
                     <button className="btn btn--primary btn--send" onClick={send} disabled={!reply.trim()}>
-                      <IconSend /> Send
+                      <IconSend /> {t("Send")}
                     </button>
                   </div>
                 </div>
               </>
             ) : (
-              <div className="thread-empty">Select a conversation</div>
+              <div className="thread-empty">{t("Select a conversation")}</div>
             )}
           </section>
         </>

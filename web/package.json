@@ -3,11 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "typecheck": "tsc --noEmit"
+    "dev": "node scripts/i18n-build.mjs && vite",
+    "build": "node scripts/i18n-build.mjs && tsc --noEmit && vite build",
+    "typecheck": "node scripts/i18n-build.mjs && tsc --noEmit",
+    "i18n": "node scripts/i18n-build.mjs",
+    "i18n:check": "node scripts/i18n-build.mjs --check"
   },
   "dependencies": {
+    "@0/i18n": "github:forkable-co/0-ui#b1ada7e8869ecf52ce4093a76c2c4228245f2e47&path:packages/i18n",
     "@forkable-co/tokens": "^0.3.1",
     "@forkable-co/ui": "^0.8.0",
     "react": "^19.3.1",
