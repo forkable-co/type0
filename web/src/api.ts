@@ -66,6 +66,26 @@ export function setToken(t: string | null | undefined) {
   }
 }
 
+/**
+ * Suite single-sign-on handoff. The gateway launches type0 at `/enter?token=<id0>`,
+ * which validates the id0 token, mints an agent session, and redirects here with the
+ * session token in the URL fragment (`#t=<token>` — a fragment, not a query, so it is
+ * never sent to the server or logged). Consume it once: store it as our bearer and
+ * strip it from the URL so a reload/back doesn't replay it. Idempotent (a second call
+ * finds no fragment). Call before reading getToken() on boot.
+ */
+export function consumeSsoHash() {
+  try {
+    const m = /[#&]t=([^&]+)/.exec(window.location.hash);
+    if (!m) return;
+    setToken(decodeURIComponent(m[1]));
+    const url = window.location.pathname + window.location.search;
+    window.history.replaceState(null, "", url);
+  } catch {
+    /* ignore */
+  }
+}
+
 export async function api<T = unknown>(
   method: string,
   path: string,
