@@ -23,16 +23,16 @@ app.kubernetes.io/name: {{ include "type0.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
-{{/* The TYPE0_DATABASE_URL: external Postgres if set, else SQLite on the PVC. */}}
-{{- define "type0.databaseUrl" -}}
-{{- if .Values.externalDatabase.url -}}
-{{- .Values.externalDatabase.url -}}
-{{- else -}}
-{{- printf "sqlite://%s/type0.db" .Values.persistence.mountPath -}}
-{{- end -}}
+{{- define "type0.postgresName" -}}
+{{- printf "%s-postgresql" (include "type0.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
-{{/* Whether anything needs to live in the Secret. */}}
-{{- define "type0.hasSecret" -}}
-{{- if or .Values.auth.apiToken .Values.externalDatabase.url .Values.secretEnv -}}true{{- end -}}
+{{/* TYPE0_DATABASE_URL: the bundled Postgres, else the external one. */}}
+{{- define "type0.databaseUrl" -}}
+{{- if .Values.postgresql.enabled -}}
+{{- $pw := required "postgresql.password is required when postgresql.enabled" .Values.postgresql.password -}}
+{{- printf "postgres://%s:%s@%s:5432/%s" .Values.postgresql.user $pw (include "type0.postgresName" .) .Values.postgresql.database -}}
+{{- else -}}
+{{- required "externalDatabase.url is required when postgresql.enabled is false" .Values.externalDatabase.url -}}
+{{- end -}}
 {{- end -}}

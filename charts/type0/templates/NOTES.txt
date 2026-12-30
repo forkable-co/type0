@@ -1,13 +1,13 @@
 type0 {{ .Chart.AppVersion }} is deploying.
 
-{{- if .Values.externalDatabase.url }}
+{{- if .Values.postgresql.enabled }}
 
-Using the external Postgres database you configured (TYPE0_DATABASE_URL).
+A single-instance PostgreSQL is bundled (postgresql.enabled=true) — the turnkey
+default. For production, prefer managed/HA Postgres: set postgresql.enabled=false
+and externalDatabase.url.
 {{- else }}
 
-Using SQLite on the bundled persistent volume ({{ .Values.persistence.mountPath }}/type0.db)
-— the single-box default. For multi-replica / HA, set externalDatabase.url to a
-shared Postgres.
+Using the external Postgres database you configured (TYPE0_DATABASE_URL).
 {{- end }}
 
 {{- if not .Values.auth.apiToken }}
