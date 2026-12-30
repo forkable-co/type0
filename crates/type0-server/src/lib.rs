@@ -25,6 +25,7 @@ use type0_store::{Store, StoreError};
 
 mod auth;
 mod embeddings;
+mod id0;
 mod intake;
 mod mailer;
 mod markdown;
@@ -170,6 +171,10 @@ pub struct AppState {
     pub bus: broadcast::Sender<StreamEvent>,
     /// Bearer token required on the Application API; `None` disables auth (local dev).
     pub api_token: Option<String>,
+    /// When set, type0 also accepts id0 (suite shared sign-in) bearer tokens,
+    /// validated against id0's JWKS. `None` ⇒ service-token / agent-session auth
+    /// only. See `src/id0.rs`.
+    pub id0: Option<Arc<id0::Verifier>>,
     /// Widget channels — an in-memory cache of the store's channels, shared across clones and
     /// refreshed on every runtime CRUD so lookups stay a synchronous read.
     pub channels: Arc<std::sync::RwLock<Vec<Channel>>>,
@@ -277,6 +282,7 @@ impl AppState {
             store,
             bus,
             api_token: None,
+            id0: None,
             channels: Arc::new(std::sync::RwLock::new(Vec::new())),
             routing: RoutingConfig::default(),
             session_ttl_secs: DEFAULT_SESSION_TTL_SECS,
@@ -477,6 +483,10 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/login", axum::routing::post(auth::login))
         .route("/auth/logout", axum::routing::post(auth::logout))
         .route("/auth/refresh", axum::routing::post(auth::refresh))
+        // Shared sign-in (id0): the gateway's iframe entry point. Validates an id0
+        // token, resolves/provisions the agent, mints a session and hands it to the
+        // SPA. No-op (401) unless id0 is configured.
+        .route("/enter", get(id0::enter))
         // Agent SSE stream is kept out of the auth group: EventSource can't set headers, so it
         // authenticates with `?token=` (or a Bearer header) checked in the handler.
         .route("/api/v1/conversations/{id}/stream", get(app_stream))
@@ -1591,6 +1601,19 @@ pub async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     state.api_token = cfg.api_token.clone();
     state.routing = cfg.routing.clone();
     state.session_ttl_secs = cfg.session_ttl_secs;
+
+    // id0 (shared sign-in): when ID0_JWKS_URL / ID0_JWKS_JSON is set, build the JWKS
+    // verifier once at boot so type0 ALSO accepts id0 bearer tokens (and /enter works).
+    // Off by default — service-token / agent-session auth only.
+    if let Some(id0cfg) = id0::Id0Config::from_env() {
+        match id0::Verifier::from_config(&id0cfg).await {
+            Ok(v) => {
+                tracing::info!("id0 client enabled: accepting id0 bearer tokens (shared sign-in)");
+                state.id0 = Some(Arc::new(v));
+            }
+            Err(e) => return Err(format!("id0 configured but JWKS unusable: {e}").into()),
+        }
+    }
     state.sla = cfg.sla.clone();
     if let Some(sla) = &cfg.sla {
         spawn_sla_monitor(state.clone(), sla.clone());

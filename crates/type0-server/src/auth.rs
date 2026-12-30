@@ -83,6 +83,12 @@ pub(crate) async fn resolve_caller(st: &AppState, bearer: Option<&str>) -> Optio
                     return Some(Caller::Service);
                 }
             }
+            // id0 (shared sign-in): a valid id0 JWT entitled to type0 resolves to its
+            // agent (provisioned on first arrival). A non-JWT session token fails this
+            // fast and falls through to the session lookup below. No-op unless id0 is on.
+            if let Some(agent) = crate::id0::resolve_agent(st, tok).await {
+                return Some(Caller::Agent(agent));
+            }
             match st.store.session_agent(tok).await {
                 Ok(agent) => {
                     // Sliding expiry: each authenticated use extends the session.

@@ -25,6 +25,16 @@ Reach the app:
   then open http://localhost:{{ .Values.service.port }}/
 {{- end }}
 
+Identity:
+{{- if or .Values.id0.jwksUrl .Values.id0.jwks }}
+  Shared suite sign-in is ON — a valid id0 token entitled to `type0` resolves to a
+  support agent (provisioned by email on first arrival), and the gateway can launch
+  the dashboard with /enter?token=. type0's own API-token / agent login still works.
+{{- else }}
+  type0 uses its own API-token + per-agent-password login. For shared suite sign-in,
+  set id0.jwksUrl (the umbrella chart wires this for you).
+{{- end }}
+
 The support widget embeds in other suite apps via its own channel secrets
 (TYPE0_CHANNELS), independently of suite sign-in. Set channel/webhook/SMTP
 secrets through secretEnv.
