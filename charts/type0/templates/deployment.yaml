@@ -36,6 +36,21 @@ spec:
             - name: TYPE0_DATABASE_URL
               value: {{ include "type0.databaseUrl" . | quote }}
             {{- end }}
+            {{- if or .Values.id0.jwksUrl .Values.id0.jwks }}
+            # Accept id0 (shared sign-in) tokens, validated against the provider's
+            # (Keycloak) JWKS. Unset → type0's own API-token / agent login only.
+            {{- if .Values.id0.jwksUrl }}
+            - name: ID0_JWKS_URL
+              value: {{ .Values.id0.jwksUrl | quote }}
+            {{- else }}
+            - name: ID0_JWKS_JSON
+              value: {{ .Values.id0.jwks | quote }}
+            {{- end }}
+            - name: ID0_ISSUER
+              value: {{ .Values.id0.issuer | quote }}
+            - name: ID0_AUDIENCE
+              value: {{ .Values.id0.audience | quote }}
+            {{- end }}
             {{- range $k, $v := .Values.env }}
             - name: {{ $k }}
               value: {{ $v | quote }}

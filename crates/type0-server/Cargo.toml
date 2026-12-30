@@ -8,6 +8,8 @@ publish.workspace = true
 default-run = "type0-server"
 
 [dependencies]
+# id0 (shared sign-in): validate RS256 JWTs against id0's JWKS.
+jsonwebtoken = "9"
 type0-core = { workspace = true }
 type0-store = { workspace = true }
 type0-auth = { workspace = true }

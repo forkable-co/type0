@@ -57,11 +57,22 @@ auth:
   apiToken: ""
 
 # --- Identity (id0) -------------------------------------------------------------
-# type0 authenticates callers with its own bearer API token + per-agent passwords,
-# and vouches end-user identity over channels with HMAC — it does NOT validate id0
-# (Keycloak) JWKS tokens. The cross-app support widget embeds in suite apps via its
-# own channel secrets, independently of suite sign-in. Shared-sign-in for the type0
-# dashboard would need server-side JWKS validation (tracked separately).
+# Shared suite sign-in. When set, type0 ALSO accepts id0 (Keycloak) bearer tokens:
+# a token carrying the `type0` entitlement resolves to a support agent (provisioned
+# by email on first arrival, role `agent`), and the gateway can launch the dashboard
+# with /enter?token=. Leave empty for type0's own API-token + per-agent-password
+# login. The umbrella chart wires this for you.
+#
+# type0 keeps its own API-token auth and HMAC identity vouch regardless; the cross-app
+# support widget embeds in suite apps via channel secrets, independent of this.
+id0:
+  # Prefer jwksUrl — fetched at startup, no paste. e.g.
+  #   https://id.example.org/realms/forkable/protocol/openid-connect/certs
+  jwksUrl: ""
+  # Or paste the JWKS JSON inline (used only when jwksUrl is empty).
+  jwks: ""
+  issuer: id0
+  audience: 0-suite
 
 # --- Config ---------------------------------------------------------------------
 # Non-sensitive TYPE0_* settings (plain env). See the type0 config contract.
