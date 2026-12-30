@@ -17,3 +17,11 @@ keywords:
   - self-hosted
 maintainers:
   - name: forkable-co
+# Self-describing metadata the updater reads back off the registry to fill each
+# component's update card (0-contrib standards/releases.md §2). type0 accepts a suite
+# token entitled to type0, so it *requires* the token contract; it owns a database, so
+# an upgrade's migrations are not auto-reversible by a helm rollback.
+annotations:
+  org.forkable.requires: "token-contract=v1"
+  org.forkable.migrations: "irreversible"
+  org.forkable.provenance: "0-libs d76a9e8"
