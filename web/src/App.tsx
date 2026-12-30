@@ -10,8 +10,8 @@
 // NAV/PRIO_META/STATUS_META/*_OPTS tables are English *keys*, translated at the
 // render site (the LocaleProvider remounts on locale change, so t() re-runs).
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Select } from "@forkable-co/ui";
-import type { SelectOption } from "@forkable-co/ui";
+import { Select, SuiteHeader } from "@forkable-co/ui";
+import type { SelectOption, SuiteApp } from "@forkable-co/ui";
 import {
   auth,
   refs,
@@ -39,6 +39,38 @@ import { Channels } from "./channels";
 import { Problems } from "./problems";
 import { Audit } from "./audit";
 import { t } from "./i18n";
+
+// The products this deployment can reach, for the suite launcher. Standalone,
+// type0 is the only entitled app; an umbrella/suite deploy populates the siblings
+// from id0 entitlements (a follow-up — see the platform identity docs). type0's
+// SPA is served under /app/.
+const APPS: SuiteApp[] = [{ key: "type0", name: "type0", href: "/app/" }];
+
+// When type0 runs inside the suite shell (the gateway renders it in an iframe), the
+// shell already provides the suite header + app switcher + account menu; rendering
+// our own would stack a second header (the "janky double shell"). Detect embedding
+// and suppress ours. Standalone type0 (its own login, no shell) still shows it.
+const EMBEDDED = (() => {
+  try {
+    return window.self !== window.top;
+  } catch {
+    // Cross-origin access to window.top throws — that only happens when embedded.
+    return true;
+  }
+})();
+
+// The house wordmark: the product name with a trailing dot in the accent, matching
+// the login/rail brand (reuses type0's .brand / .brand-dot styling).
+function Wordmark() {
+  return (
+    <span className="brand">
+      type0{/* i18n-ignore: brand wordmark */}
+      <span className="brand-dot" aria-hidden>
+        .
+      </span>
+    </span>
+  );
+}
 
 type NavKey = "queue" | "overview" | "kb" | "channels" | "problems" | "audit";
 const NAV: { key: NavKey; label: string; Icon: () => React.ReactElement }[] = [
@@ -347,13 +379,23 @@ function Desk({ me, onSignOut }: { me: Agent | null; onSignOut: () => void }) {
   const openCount = visible.filter((c) => c.status === "open").length;
 
   return (
-    <div className="desk">
-      {/* Nav rail */}
-      <nav className="rail">
-        <div className="rail-brand">
-          type0<span className="brand-dot">.</span> {/* i18n-ignore: brand wordmark */}
-        </div>
-        <div className="rail-nav">
+    <div className="app-shell">
+      {/* Shared suite chrome — brand, app launcher, account menu. Suppressed when
+          embedded in the gateway shell, which already provides it. */}
+      {!EMBEDDED && (
+        <SuiteHeader
+          product=""
+          brand={<Wordmark />}
+          apps={APPS}
+          current="type0"
+          user={{ name: me?.name ?? t("Service token"), email: me?.email }}
+          onSignOut={onSignOut}
+        />
+      )}
+      <div className="desk">
+        {/* Nav rail */}
+        <nav className="rail">
+          <div className="rail-nav">
           {NAV.map(({ key, label, Icon }) => (
             <button
               key={key}
@@ -551,6 +593,7 @@ function Desk({ me, onSignOut }: { me: Agent | null; onSignOut: () => void }) {
       ) : (
         <Audit />
       )}
+      </div>
     </div>
   );
 }
