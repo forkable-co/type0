@@ -8,9 +8,8 @@ image:
 
 replicaCount: 1
 
-# NOTE: the default (SQLite) deployment keeps its database on a ReadWriteOnce
-# volume, so keep replicaCount: 1. For multi-replica, point externalDatabase.url
-# at a shared Postgres.
+# NOTE: with the bundled single-instance Postgres (postgresql.enabled=true), keep
+# replicaCount: 1. For multi-replica, point externalDatabase.url at shared Postgres.
 
 service:
   type: ClusterIP
@@ -35,19 +34,26 @@ resources:
     memory: 512Mi
 
 # --- Database -------------------------------------------------------------------
-# Default: SQLite on the persistent volume below (the single-box deploy). For
-# Postgres, set externalDatabase.url — it becomes TYPE0_DATABASE_URL.
-externalDatabase:
-  # e.g. postgres://type0:...@db.example.org:5432/type0  (leave empty for SQLite)
-  url: ""
-
-# Persistent volume for the SQLite database (and any local state) at /data.
-# Still mounted when using Postgres — harmless, and keeps the path writable.
-persistence:
+# type0 requires PostgreSQL — its store ships a Postgres-only backend (there is no
+# SQLite build). A single-instance Postgres is bundled for turnkey self-host; set
+# postgresql.enabled=false and externalDatabase.url for managed / HA Postgres.
+postgresql:
   enabled: true
-  size: 4Gi
-  storageClassName: ""
-  mountPath: /data
+  image: postgres:18
+  database: type0
+  # type0 owns its schema (no multi-tenant RLS), so it connects as this role — the
+  # database owner the bundled Postgres creates. (No NOSUPERUSER split is needed:
+  # type0 does not use row-level security.)
+  user: type0
+  password: ""            # REQUIRED when enabled (no default — it's a secret)
+  storage:
+    size: 8Gi
+    storageClassName: ""
+
+externalDatabase:
+  # Used when postgresql.enabled is false. Point at a Postgres database.
+  # e.g. postgres://type0:...@db.example.org:5432/type0
+  url: ""
 
 # --- Auth -----------------------------------------------------------------------
 # The service API token (host backends, integrations, bots). Once set, anonymous

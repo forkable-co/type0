@@ -6,10 +6,6 @@ metadata:
     {{- include "type0.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.replicaCount }}
-  {{- if .Values.persistence.enabled }}
-  strategy:
-    type: Recreate
-  {{- end }}
   selector:
     matchLabels:
       {{- include "type0.selectorLabels" . | nindent 6 }}
@@ -32,10 +28,8 @@ spec:
           env:
             - name: TYPE0_BIND_ADDR
               value: "0.0.0.0:4000"
-            {{- if not .Values.externalDatabase.url }}
-            - name: TYPE0_DATABASE_URL
-              value: {{ include "type0.databaseUrl" . | quote }}
-            {{- end }}
+            # TYPE0_DATABASE_URL (and POSTGRES_PASSWORD when bundled) come from the
+            # Secret via envFrom below — the URL carries the DB password.
             {{- if or .Values.id0.jwksUrl .Values.id0.jwks }}
             # Accept id0 (shared sign-in) tokens, validated against the provider's
             # (Keycloak) JWKS. Unset → type0's own API-token / agent login only.
@@ -55,11 +49,9 @@ spec:
             - name: {{ $k }}
               value: {{ $v | quote }}
             {{- end }}
-          {{- if eq (include "type0.hasSecret" .) "true" }}
           envFrom:
             - secretRef:
                 name: {{ include "type0.fullname" . }}
-          {{- end }}
           readinessProbe:
             httpGet:
               path: /health
@@ -77,18 +69,9 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
-            {{- if .Values.persistence.enabled }}
-            - name: data
-              mountPath: {{ .Values.persistence.mountPath }}
-            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
-        {{- if .Values.persistence.enabled }}
-        - name: data
-          persistentVolumeClaim:
-            claimName: {{ include "type0.fullname" . }}-data
-        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

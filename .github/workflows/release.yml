@@ -73,7 +73,7 @@ jobs:
             echo "version=0.0.0-dev" >> "$GITHUB_OUTPUT"
           fi
       - name: Lint
-        run: helm lint charts/type0
+        run: helm lint charts/type0 --set postgresql.password=x
       - name: Package
         run: |
           helm package charts/type0 \
