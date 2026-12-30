@@ -25,6 +25,6 @@
     <rect width="110" height="26" rx="13" fill="#0f766e"/>
     <text class="f" x="55" y="18" font-size="14" font-weight="600" fill="#fff" text-anchor="middle">helpdesk</text>
   </g>
-  <text class="f" x="94" y="156" font-size="21" font-weight="500" fill="#aab3d0">Helpdesk — knowledge base, channels and tickets, plus a support widget embedded in every suite app.</text>
+  <text class="f" x="94" y="156" font-size="21" font-weight="500" fill="#aab3d0">Helpdesk — knowledge base, tickets, and a support widget in every app.</text>
   <text class="f" x="94" y="186" font-size="14" fill="#6b7493">part of the <tspan fill="#8891b4" font-weight="600">forkable</tspan> suite&#160;&#160;·&#160;&#160;self-hostable&#160;&#160;·&#160;&#160;MPL-2.0</text>
 </svg>
