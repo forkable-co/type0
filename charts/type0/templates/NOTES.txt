@@ -1,0 +1,30 @@
+type0 {{ .Chart.AppVersion }} is deploying.
+
+{{- if .Values.externalDatabase.url }}
+
+Using the external Postgres database you configured (TYPE0_DATABASE_URL).
+{{- else }}
+
+Using SQLite on the bundled persistent volume ({{ .Values.persistence.mountPath }}/type0.db)
+— the single-box default. For multi-replica / HA, set externalDatabase.url to a
+shared Postgres.
+{{- end }}
+
+{{- if not .Values.auth.apiToken }}
+
+WARNING: auth.apiToken is empty, so type0 runs in open (no-auth) mode — fine for a
+throwaway trial, NOT for a real deployment. Set auth.apiToken to require a bearer
+token for the API/dashboard.
+{{- end }}
+
+Reach the app:
+{{- if .Values.ingress.enabled }}
+  http(s)://{{ (first .Values.ingress.hosts).host }}/
+{{- else }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "type0.fullname" . }} {{ .Values.service.port }}:{{ .Values.service.port }}
+  then open http://localhost:{{ .Values.service.port }}/
+{{- end }}
+
+The support widget embeds in other suite apps via its own channel secrets
+(TYPE0_CHANNELS), independently of suite sign-in. Set channel/webhook/SMTP
+secrets through secretEnv.

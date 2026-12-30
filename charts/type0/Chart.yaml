@@ -1,0 +1,19 @@
+apiVersion: v2
+name: type0
+description: Self-hostable helpdesk — knowledge base, tickets, and a support widget that drops into every suite app, server-side (Rust · Axum · SQLite or Postgres) with full-text + optional semantic search. Part of the 0-suite.
+type: application
+# version (chart) and appVersion (image tag) are set at release time to the
+# type0 version (see .github/workflows/release.yml).
+version: 0.0.0
+appVersion: "0.0.0"
+home: https://github.com/forkable-co/type0
+sources:
+  - https://github.com/forkable-co/type0
+keywords:
+  - helpdesk
+  - knowledge-base
+  - tickets
+  - support-widget
+  - self-hosted
+maintainers:
+  - name: forkable-co
