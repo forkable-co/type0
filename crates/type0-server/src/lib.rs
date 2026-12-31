@@ -494,6 +494,8 @@ pub fn router(state: AppState) -> Router {
         // client-side route fall back to index.html; hashed assets serve direct.
         .route("/app", get(serve_app_index))
         .route("/app/", get(serve_app_index))
+        // Central-serving catalogs from the I18N_DIR volume (before the catch-all).
+        .route("/app/i18n/{file}", get(serve_i18n_catalog))
         .route("/app/{*path}", get(serve_app_path))
         // Public status page (no auth) — reads the public status API.
         .route("/status", get(serve_status_html))
@@ -539,14 +541,17 @@ fn web_mime(path: &str) -> &'static str {
 /// index.html, uncached so a new build's hashed asset URLs are picked up at once.
 fn serve_index() -> axum::response::Response {
     match WebAssets::get("index.html") {
-        Some(f) => (
-            [
-                (axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8"),
-                (axum::http::header::CACHE_CONTROL, "no-cache"),
-            ],
-            f.data.into_owned(),
-        )
-            .into_response(),
+        Some(f) => {
+            let html = inject_suite_locales_index(inject_suite_locales(String::from_utf8_lossy(&f.data).into_owned()));
+            (
+                [
+                    (axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                    (axum::http::header::CACHE_CONTROL, "no-cache"),
+                ],
+                html.into_bytes(),
+            )
+                .into_response()
+        }
         None => (
             axum::http::StatusCode::NOT_FOUND,
             "dashboard not built — run `pnpm -C web build`",
@@ -560,6 +565,29 @@ async fn serve_app_index() -> axum::response::Response {
 }
 
 /// Serve a hashed asset, or fall back to index.html for client-side routes.
+/// Serve a central-serving catalog file (`<locale>.json` or `locales.json`) from
+/// the I18N_DIR volume. Only a bare `<name>.json` is allowed (no path traversal);
+/// a miss or unconfigured volume is 404, so the runtime fetch falls back to
+/// English. The image embeds no catalogs — they are provisioned at install.
+async fn serve_i18n_catalog(
+    axum::extract::Path(file): axum::extract::Path<String>,
+) -> axum::response::Response {
+    if file.contains('/') || file.contains("..") || !file.ends_with(".json") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Ok(dir) = std::env::var("I18N_DIR") else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match std::fs::read(format!("{dir}/{file}")) {
+        Ok(bytes) => (
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 async fn serve_app_path(
     axum::extract::Path(path): axum::extract::Path<String>,
 ) -> axum::response::Response {
@@ -1736,6 +1764,66 @@ pub async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("type0-server listening on {}", cfg.bind_addr);
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+/// Inject the install's enabled-locales allowlist into the served index.html.
+///
+/// `SUITE_LOCALES` (comma-separated locale codes, operator-set env) emits a
+/// `window.__SUITE_LOCALES__` global that the i18n runtime reads to restrict the
+/// language picker to exactly the locales this install enables. Unset or empty =>
+/// returned unchanged (the app offers every embedded locale). English is always
+/// available regardless. Values are operator-set env, not user input.
+/// Inject the central-serving locale index (`window.__SUITE_LOCALES_INDEX__`) read
+/// from the I18N_DIR volume's `locales.json`, so the picker builds before any
+/// catalog fetch. Absent (an embedded build) => returned unchanged. The file is
+/// operator-provisioned, not user input.
+fn inject_suite_locales_index(html: String) -> String {
+    let Ok(dir) = std::env::var("I18N_DIR") else {
+        return html;
+    };
+    let Ok(raw) = std::fs::read_to_string(format!("{dir}/locales.json")) else {
+        return html;
+    };
+    let raw = raw.trim();
+    if raw.is_empty() || raw == "[]" {
+        return html;
+    }
+    let snippet = format!("<script>window.__SUITE_LOCALES_INDEX__={raw};</script>");
+    match html.rfind("</head>") {
+        Some(i) => {
+            let mut s = html;
+            s.insert_str(i, &snippet);
+            s
+        }
+        None => format!("{snippet}{html}"),
+    }
+}
+
+fn inject_suite_locales(html: String) -> String {
+    let Ok(raw) = std::env::var("SUITE_LOCALES") else {
+        return html;
+    };
+    let arr: Vec<String> = raw
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")))
+        .collect();
+    if arr.is_empty() {
+        return html;
+    }
+    let snippet = format!(
+        "<script>window.__SUITE_LOCALES__=[{}];</script>",
+        arr.join(",")
+    );
+    match html.rfind("</head>") {
+        Some(i) => {
+            let mut s = html;
+            s.insert_str(i, &snippet);
+            s
+        }
+        None => format!("{snippet}{html}"),
+    }
 }
 
 #[cfg(test)]
