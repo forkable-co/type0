@@ -1766,6 +1766,66 @@ pub async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Inject the install's enabled-locales allowlist into the served index.html.
+///
+/// `SUITE_LOCALES` (comma-separated locale codes, operator-set env) emits a
+/// `window.__SUITE_LOCALES__` global that the i18n runtime reads to restrict the
+/// language picker to exactly the locales this install enables. Unset or empty =>
+/// returned unchanged (the app offers every embedded locale). English is always
+/// available regardless. Values are operator-set env, not user input.
+/// Inject the central-serving locale index (`window.__SUITE_LOCALES_INDEX__`) read
+/// from the I18N_DIR volume's `locales.json`, so the picker builds before any
+/// catalog fetch. Absent (an embedded build) => returned unchanged. The file is
+/// operator-provisioned, not user input.
+fn inject_suite_locales_index(html: String) -> String {
+    let Ok(dir) = std::env::var("I18N_DIR") else {
+        return html;
+    };
+    let Ok(raw) = std::fs::read_to_string(format!("{dir}/locales.json")) else {
+        return html;
+    };
+    let raw = raw.trim();
+    if raw.is_empty() || raw == "[]" {
+        return html;
+    }
+    let snippet = format!("<script>window.__SUITE_LOCALES_INDEX__={raw};</script>");
+    match html.rfind("</head>") {
+        Some(i) => {
+            let mut s = html;
+            s.insert_str(i, &snippet);
+            s
+        }
+        None => format!("{snippet}{html}"),
+    }
+}
+
+fn inject_suite_locales(html: String) -> String {
+    let Ok(raw) = std::env::var("SUITE_LOCALES") else {
+        return html;
+    };
+    let arr: Vec<String> = raw
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")))
+        .collect();
+    if arr.is_empty() {
+        return html;
+    }
+    let snippet = format!(
+        "<script>window.__SUITE_LOCALES__=[{}];</script>",
+        arr.join(",")
+    );
+    match html.rfind("</head>") {
+        Some(i) => {
+            let mut s = html;
+            s.insert_str(i, &snippet);
+            s
+        }
+        None => format!("{snippet}{html}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2976,65 +3036,5 @@ suggest_articles = true
         std::env::remove_var("TYPE0_BIND_ADDR");
         std::env::remove_var("TYPE0_CONFIG");
         let _ = std::fs::remove_file(&path);
-    }
-}
-
-/// Inject the install's enabled-locales allowlist into the served index.html.
-///
-/// `SUITE_LOCALES` (comma-separated locale codes, operator-set env) emits a
-/// `window.__SUITE_LOCALES__` global that the i18n runtime reads to restrict the
-/// language picker to exactly the locales this install enables. Unset or empty =>
-/// returned unchanged (the app offers every embedded locale). English is always
-/// available regardless. Values are operator-set env, not user input.
-/// Inject the central-serving locale index (`window.__SUITE_LOCALES_INDEX__`) read
-/// from the I18N_DIR volume's `locales.json`, so the picker builds before any
-/// catalog fetch. Absent (an embedded build) => returned unchanged. The file is
-/// operator-provisioned, not user input.
-fn inject_suite_locales_index(html: String) -> String {
-    let Ok(dir) = std::env::var("I18N_DIR") else {
-        return html;
-    };
-    let Ok(raw) = std::fs::read_to_string(format!("{dir}/locales.json")) else {
-        return html;
-    };
-    let raw = raw.trim();
-    if raw.is_empty() || raw == "[]" {
-        return html;
-    }
-    let snippet = format!("<script>window.__SUITE_LOCALES_INDEX__={raw};</script>");
-    match html.rfind("</head>") {
-        Some(i) => {
-            let mut s = html;
-            s.insert_str(i, &snippet);
-            s
-        }
-        None => format!("{snippet}{html}"),
-    }
-}
-
-fn inject_suite_locales(html: String) -> String {
-    let Ok(raw) = std::env::var("SUITE_LOCALES") else {
-        return html;
-    };
-    let arr: Vec<String> = raw
-        .split(',')
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .map(|s| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")))
-        .collect();
-    if arr.is_empty() {
-        return html;
-    }
-    let snippet = format!(
-        "<script>window.__SUITE_LOCALES__=[{}];</script>",
-        arr.join(",")
-    );
-    match html.rfind("</head>") {
-        Some(i) => {
-            let mut s = html;
-            s.insert_str(i, &snippet);
-            s
-        }
-        None => format!("{snippet}{html}"),
     }
 }
