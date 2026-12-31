@@ -16,6 +16,33 @@ spec:
     spec:
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- $i18n := (.Values.global).i18n | default dict }}
+      {{- $catTag := $i18n.ref | default .Values.i18n.catalog.tag }}
+      {{- $locales := $i18n.locales | default .Values.i18n.locales }}
+      {{- if $catTag }}
+      # Central serving: extract this install's enabled locales from the 0-i18n
+      # catalog image into the shared i18n volume before the server starts. No
+      # catalogs are baked into the type0 image; adding a locale is a tag/value
+      # bump, not a rebuild. Omitting locales => every locale the image carries.
+      initContainers:
+        - name: i18n-catalogs
+          image: "{{ $i18n.image | default .Values.i18n.catalog.repository }}:{{ $catTag }}"
+          imagePullPolicy: {{ .Values.i18n.catalog.pullPolicy }}
+          args:
+            - --app
+            - type0
+            - --out
+            - /i18n
+            {{- with $locales }}
+            - --locales
+            - {{ join "," . }}
+            {{- end }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: i18n
+              mountPath: /i18n
+      {{- end }}
       containers:
         - name: type0
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
@@ -28,6 +55,10 @@ spec:
           env:
             - name: TYPE0_BIND_ADDR
               value: "0.0.0.0:4000"
+            {{- if $catTag }}
+            - name: I18N_DIR
+              value: /app/i18n
+            {{- end }}
             # TYPE0_DATABASE_URL (and POSTGRES_PASSWORD when bundled) come from the
             # Secret via envFrom below — the URL carries the DB password.
             {{- if or .Values.id0.jwksUrl .Values.id0.jwks }}
@@ -49,10 +80,10 @@ spec:
             - name: {{ $k }}
               value: {{ $v | quote }}
             {{- end }}
-            {{- with (.Values.global).i18n }}{{- if .locales }}
+            {{- with $locales }}
             - name: SUITE_LOCALES
-              value: {{ join "," .locales | quote }}
-            {{- end }}{{- end }}
+              value: {{ join "," . | quote }}
+            {{- end }}
           envFrom:
             - secretRef:
                 name: {{ include "type0.fullname" . }}
@@ -73,9 +104,18 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if $catTag }}
+            - name: i18n
+              mountPath: /app/i18n
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- if $catTag }}
+        - name: i18n
+          emptyDir: {}
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
