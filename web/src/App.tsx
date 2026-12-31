@@ -38,7 +38,7 @@ import { KB } from "./kb";
 import { Channels } from "./channels";
 import { Problems } from "./problems";
 import { Audit } from "./audit";
-import { t } from "./i18n";
+import { t, LocalePicker } from "./i18n";
 
 // The products this deployment can reach, for the suite launcher. Standalone,
 // type0 is the only entitled app; an umbrella/suite deploy populates the siblings
@@ -392,6 +392,9 @@ function Desk({ me, onSignOut }: { me: Agent | null; onSignOut: () => void }) {
           onSignOut={onSignOut}
         />
       )}
+      <div className="locale-bar" style={{ display: "flex", justifyContent: "flex-end", padding: "4px 8px" }}>
+        <LocalePicker className="locale-picker" />
+      </div>
       <div className="desk">
         {/* Nav rail */}
         <nav className="rail">

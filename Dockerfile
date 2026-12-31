@@ -8,12 +8,17 @@
 FROM node:20-slim AS web
 WORKDIR /web
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git \
+ && apt-get install -y --no-install-recommends git ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
  && corepack enable
 COPY web/package.json web/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY web/ ./
+# Embed the shared 0-i18n catalogs at the pinned rev (web/.0-i18n-ref). Without
+# this the build is English-only (ZERO_I18N_DIR unset); releases embed the data.
+RUN git clone --quiet https://github.com/forkable-co/0-i18n /0-i18n \
+ && git -C /0-i18n checkout --quiet "$(cat .0-i18n-ref)"
+ENV ZERO_I18N_DIR=/0-i18n
 RUN pnpm build
 
 # Stage 2: compile the server. rust-embed bakes /src/web/dist into the binary.
