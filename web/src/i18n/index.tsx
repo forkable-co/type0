@@ -1,16 +1,22 @@
-// React wiring for the i18n runtime: a provider that picks the initial locale
-// (saved → browser → English), lazy-loads its catalog chunk, and remounts the
-// tree on change so every `t()` call re-evaluates. Components import `t`/`tc`/
-// `tn` directly from here; `useLocale()` drives the language picker.
+// React wiring for the i18n runtime: a provider that resolves the initial locale,
+// lazy-loads its catalog chunk, and remounts the tree on change so every `t()`
+// call re-evaluates. Components import `t`/`tc`/`tn` directly from here;
+// `useLocale()` drives the language picker.
+//
+// Initial locale priority (first that resolves to an offered locale wins):
+//   1. a local override the user picked on THIS device (localStorage);
+//   2. the suite-wide preference on the user's token (GET /v1/suite .locale) —
+//      set once in the suite shell, honoured by every app;
+//   3. the browser's language;
+//   4. English.
+//
+// The picker is the shared `@0/i18n/react` LanguagePicker (one styled control
+// across the suite); it writes only the local override. In the suite shell the
+// gateway owns the account chrome and the language setting, so apps render their
+// own picker only when standalone (not embedded).
 
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useState,
-  type ReactNode,
-} from "react";
-import { Select } from "@forkable-co/ui";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { LanguagePicker } from "@0/i18n/react";
 import { LOCALES, activeLocale, loadLocale, t, type LocaleInfo } from "./runtime";
 
 export { t, tc, tn, LOCALES, activeLocale } from "./runtime";
@@ -33,32 +39,47 @@ export function useLocale(): Ctx {
   return useContext(LocaleCtx);
 }
 
-function pickInitial(): string {
-  const saved = localStorage.getItem(STORAGE_KEY);
-  if (saved && (saved === "en" || LOCALES.some((l) => l.locale === saved)))
-    return saved;
-  const nav = navigator.language?.toLowerCase() ?? "en";
-  const exact = LOCALES.find((l) => l.locale === nav);
+/** Resolve a candidate code to an offered locale (exact, then base for a region), or null. */
+function resolve(code: string | null | undefined): string | null {
+  if (!code) return null;
+  const c = code.toLowerCase();
+  if (c === "en") return "en";
+  const exact = LOCALES.find((l) => l.locale === c);
   if (exact) return exact.locale;
-  const base = LOCALES.find((l) => nav.startsWith(l.locale + "-") || nav === l.locale);
-  return base?.locale ?? "en";
+  const base = LOCALES.find((l) => c.startsWith(l.locale + "-") || c === l.locale);
+  return base?.locale ?? null;
 }
 
-/** Language picker. Renders nothing when no non-English catalog is available. */
+/** The user's suite-wide language preference, or null.
+ *
+ * TODO(type0 suite-preference): type0's identity is agent-based (its own session
+ * token + `/api/v1/me`), not the tower-session `/v1/suite` the other apps expose,
+ * so honoring the suite-wide `locale` claim here needs type0's agent/session to
+ * carry it first. Until then type0 uses a local override → browser → English. The
+ * shared picker and central serving are already in place; this is the one piece. */
+async function suitePreference(): Promise<string | null> {
+  return null;
+}
+
+/** The initial locale, by the priority documented above. */
+async function pickInitial(): Promise<string> {
+  const override = resolve(localStorage.getItem(STORAGE_KEY));
+  if (override) return override;
+  const pref = resolve(await suitePreference());
+  if (pref) return pref;
+  return resolve(navigator.language) ?? "en";
+}
+
+/** Language picker (shared, styled). Renders nothing when no non-English locale is offered. */
 export function LocalePicker({ className }: { className?: string }) {
   const { locale, setLocale, locales } = useLocale();
-  if (locales.length === 0) return null;
   return (
-    <Select
-      variant="ghost"
-      className={className}
+    <LanguagePicker
       value={locale}
       onChange={setLocale}
-      ariaLabel={t("Language")}
-      options={[
-        { value: "en", label: "English" },
-        ...locales.map((l) => ({ value: l.locale, label: l.name })),
-      ]}
+      locales={locales}
+      label={t("Language")}
+      className={className}
     />
   );
 }
@@ -76,16 +97,14 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
   }
 
   useEffect(() => {
-    apply(pickInitial(), false);
+    void pickInitial().then((l) => apply(l, false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   if (!ready) return null; // brief: avoids a flash of English before the chunk loads
 
   return (
-    <LocaleCtx.Provider
-      value={{ locale, setLocale: (l) => apply(l, true), locales: LOCALES }}
-    >
+    <LocaleCtx.Provider value={{ locale, setLocale: (l) => apply(l, true), locales: LOCALES }}>
       {/* key remounts the tree on language change so all t() calls re-run */}
       <div key={locale} style={{ display: "contents" }}>
         {children}
